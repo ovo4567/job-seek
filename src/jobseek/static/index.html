@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JobSeek — Daily HK Job Diff</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-area">
+          <div class="brand-logo">JS</div>
+          <div>
+            <div class="brand-title">
+              JobSeek <span class="brand-pill">HK Daily Diff</span>
+            </div>
+            <div id="last-run-status" class="brand-subtitle">Loading workspace…</div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="btn-fetch" class="btn btn-primary" title="Fetch latest jobs from JobsDB, LinkedIn & CTgoodjobs">
+            Fetch Latest
+          </button>
+          <button id="btn-open-import" class="btn btn-secondary">
+            Import / Bookmarklet
+          </button>
+          <button id="btn-demo-action" class="btn btn-ghost">
+            Demo Diff
+          </button>
+          <button id="btn-runs" class="btn btn-ghost">
+            Run Log
+          </button>
+          <button id="btn-settings" class="btn btn-ghost">
+            Settings
+          </button>
+        </div>
+      </header>
+
+      <nav class="tabs-bar" aria-label="Diff views">
+        <div class="tabs-list" id="tabs-list">
+          <button class="tab-btn active" data-tab="new">
+            New Today <span class="tab-count" id="count-new">0</span>
+          </button>
+          <button class="tab-btn" data-tab="updated">
+            Updated <span class="tab-count" id="count-updated">0</span>
+          </button>
+          <button class="tab-btn" data-tab="reposts">
+            Reposts <span class="tab-count" id="count-reposts">0</span>
+          </button>
+          <button class="tab-btn" data-tab="saved">
+            Shortlist <span class="tab-count" id="count-saved">0</span>
+          </button>
+          <button class="tab-btn" data-tab="applied">
+            Applied <span class="tab-count" id="count-applied">0</span>
+          </button>
+          <button class="tab-btn" data-tab="all">
+            All Active <span class="tab-count" id="count-all">0</span>
+          </button>
+          <button class="tab-btn" data-tab="filtered">
+            Filtered / Old <span class="tab-count" id="count-filtered">0</span>
+          </button>
+        </div>
+
+        <div class="tabs-right">
+          <button id="btn-mark-seen" class="btn btn-ghost btn-sm" title="Move unreviewed New Today jobs to Seen">
+            Clear Today's Inbox
+          </button>
+          <span class="kbd-hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> nav · <kbd>s</kbd> save · <kbd>a</kbd> apply · <kbd>x</kbd> hide · <kbd>/</kbd> search</span>
+        </div>
+      </nav>
+
+      <section class="filter-bar">
+        <div class="track-pills" id="track-pills">
+          <button class="pill active" data-track="all">All Tracks</button>
+          <button class="pill" data-track="Data">Data</button>
+          <button class="pill" data-track="AI / ML">AI / ML</button>
+          <button class="pill" data-track="Consultant">Consultant</button>
+          <button class="pill" data-track="Analyst">Analyst</button>
+        </div>
+
+        <div class="filter-controls">
+          <select id="filter-source" aria-label="Filter by source">
+            <option value="all">All Sources</option>
+            <option value="jobsdb">JobsDB</option>
+            <option value="linkedin">LinkedIn</option>
+            <option value="ctgoodjobs">CTgoodjobs</option>
+          </select>
+
+          <select id="filter-age" aria-label="Max post age">
+            <option value="">Default Window</option>
+            <option value="1">Last 24h</option>
+            <option value="3">Last 3 days</option>
+            <option value="7">Last 7 days</option>
+            <option value="14">Last 14 days</option>
+            <option value="30">Last 30 days</option>
+          </select>
+
+          <select id="filter-yoe" aria-label="Max YOE">
+            <option value="">Any YOE</option>
+            <option value="1">≤ 1 yr</option>
+            <option value="3">≤ 3 yrs</option>
+            <option value="5">≤ 5 yrs</option>
+          </select>
+
+          <select id="filter-score" aria-label="Minimum fit score">
+            <option value="0">Any Score</option>
+            <option value="50">Fit ≥ 50%</option>
+            <option value="70">Fit ≥ 70%</option>
+            <option value="85">Fit ≥ 85%</option>
+          </select>
+
+          <select id="filter-sort" aria-label="Sort order">
+            <option value="fit_score">Sort: Best Fit</option>
+            <option value="newest">Sort: Newest Posted</option>
+            <option value="first_seen">Sort: First Seen</option>
+          </select>
+
+          <input
+            id="filter-search"
+            type="search"
+            placeholder="Search title, company, skill (/)"
+            aria-label="Search jobs"
+          />
+        </div>
+      </section>
+
+      <main class="workspace">
+        <aside class="job-list-pane">
+          <div id="job-list" class="job-list"></div>
+        </aside>
+
+        <section class="job-detail-pane" id="job-detail-pane">
+          <div class="empty-detail">
+            <h2>Select a job to inspect its diff & CV fit</h2>
+            <p>
+              Use <strong>Fetch Latest</strong> to check JobsDB, LinkedIn, and CTgoodjobs,
+              upload alert emails via <strong>Import / Bookmarklet</strong>, or click
+              <strong>Demo Diff</strong> to explore a sample 2-day HK diff snapshot.
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Import / Bookmarklet Modal -->
+    <div id="modal-import" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>Import Jobs (Zero Anti-Bot Friction)</h3>
+          <button class="btn-close" data-close="modal-import">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="subtabs">
+            <button class="subtab active" data-subtab="pane-bookmarklet">1-Click Browser Bookmarklet</button>
+            <button class="subtab" data-subtab="pane-email">Job Alert Email (.eml / Paste)</button>
+            <button class="subtab" data-subtab="pane-imap">IMAP Mailbox Sync</button>
+          </div>
+
+          <div id="pane-bookmarklet" class="subtab-pane active">
+            <p class="muted">
+              When LinkedIn or JobsDB gates automated requests behind login or bot checks, browse normally in Chrome/Safari and click this bookmarklet to send visible cards straight into JobSeek's diff engine.
+            </p>
+            <div class="bookmarklet-box">
+              <a id="bookmarklet-link" class="btn btn-primary" href="#">JobSeek Capture</a>
+              <span class="muted">Drag this button to your bookmarks bar (or copy code below).</span>
+              <button id="btn-copy-bookmarklet" class="btn btn-secondary btn-sm">Copy Bookmarklet Code</button>
+            </div>
+            <label class="field-label" for="paste-browser-json">Clipboard Fallback (Paste captured JSON if a site's CSP blocked direct POST)</label>
+            <textarea id="paste-browser-json" rows="5" placeholder='{"page_url": "...", "jobs": [...]}'></textarea>
+            <div class="modal-actions">
+              <button id="btn-submit-browser-json" class="btn btn-primary">Import Pasted Capture</button>
+            </div>
+          </div>
+
+          <div id="pane-email" class="subtab-pane">
+            <p class="muted">
+              Upload a saved <code>.eml</code> job alert from LinkedIn, JobsDB, or CTgoodjobs, or paste the raw alert HTML/text below.
+            </p>
+            <div class="upload-row">
+              <input id="input-eml-file" type="file" accept=".eml,.txt,.html" />
+              <button id="btn-upload-eml" class="btn btn-primary">Upload & Parse .eml</button>
+            </div>
+            <label class="field-label" for="paste-email-text">Or paste alert HTML / plain text</label>
+            <textarea id="paste-email-text" rows="6" placeholder="Paste email body or alert links..."></textarea>
+            <div class="modal-actions">
+              <button id="btn-submit-email-text" class="btn btn-primary">Parse Pasted Alert</button>
+            </div>
+          </div>
+
+          <div id="pane-imap" class="subtab-pane">
+            <p class="muted">
+              Sync recent JobsDB / LinkedIn / CTgoodjobs alert emails directly from your mailbox by setting
+              <code>JOBSEEK_IMAP_HOST</code>, <code>JOBSEEK_IMAP_USERNAME</code>, and <code>JOBSEEK_IMAP_PASSWORD</code> in <code>.env</code>.
+            </p>
+            <div id="imap-status-box" class="info-banner">Checking IMAP config…</div>
+            <div class="modal-actions">
+              <button id="btn-sync-imap" class="btn btn-primary">Sync Alert Emails Now</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Run Log Modal -->
+    <div id="modal-runs" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>Fetch & Diff Run History</h3>
+          <button class="btn-close" data-close="modal-runs">&times;</button>
+        </div>
+        <div class="modal-body" id="runs-list-body">Loading runs…</div>
+      </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>Search Profile, Freshness & Noise Filters</h3>
+          <button class="btn-close" data-close="modal-settings">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="settings-grid">
+            <div>
+              <label class="field-label" for="set-max-age">Freshness Window (Max Age Days)</label>
+              <input id="set-max-age" type="number" min="1" max="90" />
+            </div>
+            <div>
+              <label class="field-label" for="set-max-yoe">Max Years Experience Allowed</label>
+              <input id="set-max-yoe" type="number" step="0.5" min="0" max="15" />
+            </div>
+          </div>
+
+          <div class="checkbox-row">
+            <label><input id="set-hide-senior" type="checkbox" /> Auto-filter Senior / Manager / Lead titles</label>
+            <label><input id="set-hide-noise" type="checkbox" /> Auto-filter Noise titles (Property, Sales, CPA, Lab, etc.)</label>
+            <label><input id="set-hide-stale" type="checkbox" /> Auto-filter posts older than freshness window</label>
+          </div>
+
+          <label class="field-label" for="set-queries">Target Search Queries (one per line: <code>query | Track</code>)</label>
+          <textarea id="set-queries" rows="6"></textarea>
+
+          <div class="settings-grid">
+            <div>
+              <label class="field-label" for="set-senior-kw">Seniority Title Exclusions (comma-separated)</label>
+              <textarea id="set-senior-kw" rows="4"></textarea>
+            </div>
+            <div>
+              <label class="field-label" for="set-noise-kw">Noise Title Exclusions (comma-separated)</label>
+              <textarea id="set-noise-kw" rows="4"></textarea>
+            </div>
+          </div>
+
+          <div class="muted-companies-section">
+            <div class="field-label">Muted Companies</div>
+            <div id="muted-companies-list" class="muted-list"></div>
+          </div>
+
+          <div class="modal-actions">
+            <button id="btn-save-settings" class="btn btn-primary">Save & Re-evaluate Jobs</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="/static/app.js" type="module"></script>
+  </body>
+</html>
