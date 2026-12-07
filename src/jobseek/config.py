@@ -40,7 +40,9 @@ class SearchConfig(BaseModel):
 
     location: str = "Hong Kong"
     max_age_days: int = 7
-    sources: list[str] = Field(default_factory=lambda: ["jobsdb", "linkedin", "ctgoodjobs"])
+    sources: list[str] = Field(
+        default_factory=lambda: ["jobsdb", "linkedin", "ctgoodjobs", "google_jobs"]
+    )
     queries: list[SearchQueryConfig] = Field(default_factory=list)
     max_results_per_query: int = 25
     fetch_details_limit: int = 15
@@ -104,6 +106,13 @@ class AppSettings(BaseSettings):
     imap_username: str = ""
     imap_password: str = ""
     imap_folder: str = "INBOX"
+
+    # Optional Google Jobs aggregator API keys (SerpAPI or SearchAPI.io)
+    serpapi_api_key: str = ""
+    searchapi_api_key: str = ""
+    google_jobs_provider: str = ""
+    google_jobs_gl: str = "hk"
+    google_jobs_hl: str = "en"
 
     @property
     def resolved_db_path(self) -> Path:

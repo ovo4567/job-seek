@@ -20,7 +20,7 @@
         </div>
 
         <div class="topbar-actions">
-          <button id="btn-fetch" class="btn btn-primary" title="Fetch latest jobs from JobsDB, LinkedIn & CTgoodjobs">
+          <button id="btn-fetch" class="btn btn-primary" title="Fetch latest jobs from JobsDB, LinkedIn, CTgoodjobs & Google Jobs">
             Fetch Latest
           </button>
           <button id="btn-open-import" class="btn btn-secondary">
@@ -86,6 +86,7 @@
             <option value="jobsdb">JobsDB</option>
             <option value="linkedin">LinkedIn</option>
             <option value="ctgoodjobs">CTgoodjobs</option>
+            <option value="google_jobs">Google Jobs</option>
           </select>
 
           <select id="filter-age" aria-label="Max post age">
@@ -135,7 +136,7 @@
           <div class="empty-detail">
             <h2>Select a job to inspect its diff & CV fit</h2>
             <p>
-              Use <strong>Fetch Latest</strong> to check JobsDB, LinkedIn, and CTgoodjobs,
+              Use <strong>Fetch Latest</strong> to check JobsDB, LinkedIn, CTgoodjobs, and Google Jobs,
               upload alert emails via <strong>Import / Bookmarklet</strong>, or click
               <strong>Demo Diff</strong> to explore a sample 2-day HK diff snapshot.
             </p>
@@ -162,12 +163,17 @@
 
           <div id="pane-bookmarklet" class="subtab-pane active">
             <p class="muted">
-              When LinkedIn or JobsDB gates automated requests behind login or bot checks, browse normally in Chrome/Safari and click this bookmarklet to send visible cards straight into JobSeek's diff engine.
+              Browse JobsDB, LinkedIn, CTgoodjobs, or <strong>Google Jobs</strong> normally in Chrome/Safari and click this bookmarklet to send visible cards (plus the open job description) straight into JobSeek's diff engine.
             </p>
             <div class="bookmarklet-box">
               <a id="bookmarklet-link" class="btn btn-primary" href="#">JobSeek Capture</a>
               <span class="muted">Drag this button to your bookmarks bar (or copy code below).</span>
               <button id="btn-copy-bookmarklet" class="btn btn-secondary btn-sm">Copy Bookmarklet Code</button>
+            </div>
+            <div class="quick-links-box">
+              <div id="google-jobs-status-box" class="info-banner">Checking Google Jobs API config…</div>
+              <div class="field-label">Quick-Launch Google Jobs (Hong Kong) — open a tab, then click the bookmarklet</div>
+              <div id="google-jobs-quick-links" class="quick-links-row"></div>
             </div>
             <label class="field-label" for="paste-browser-json">Clipboard Fallback (Paste captured JSON if a site's CSP blocked direct POST)</label>
             <textarea id="paste-browser-json" rows="5" placeholder='{"page_url": "...", "jobs": [...]}'></textarea>
@@ -178,7 +184,7 @@
 
           <div id="pane-email" class="subtab-pane">
             <p class="muted">
-              Upload a saved <code>.eml</code> job alert from LinkedIn, JobsDB, or CTgoodjobs, or paste the raw alert HTML/text below.
+              Upload a saved <code>.eml</code> job alert from LinkedIn, JobsDB, CTgoodjobs, or Google Jobs, or paste the raw alert HTML/text below.
             </p>
             <div class="upload-row">
               <input id="input-eml-file" type="file" accept=".eml,.txt,.html" />
@@ -193,7 +199,7 @@
 
           <div id="pane-imap" class="subtab-pane">
             <p class="muted">
-              Sync recent JobsDB / LinkedIn / CTgoodjobs alert emails directly from your mailbox by setting
+              Sync recent JobsDB / LinkedIn / CTgoodjobs / Google Jobs alert emails directly from your mailbox by setting
               <code>JOBSEEK_IMAP_HOST</code>, <code>JOBSEEK_IMAP_USERNAME</code>, and <code>JOBSEEK_IMAP_PASSWORD</code> in <code>.env</code>.
             </p>
             <div id="imap-status-box" class="info-banner">Checking IMAP config…</div>

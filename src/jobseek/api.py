@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from jobseek.config import AppSettings, ProfileConfig, load_profile, save_profile
 from jobseek.connectors.browser_ingest import BrowserIngestPayload, build_bookmarklet_code
+from jobseek.connectors.google_jobs import GoogleJobsConnector
 from jobseek.db import Database
 from jobseek.demo import seed_demo_snapshots
 from jobseek.diff_engine import compute_line_diff
@@ -75,6 +76,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "https://hk.linkedin.com",
             "https://www.ctgoodjobs.hk",
             "https://jobs.ctgoodjobs.hk",
+            "https://www.google.com",
+            "https://www.google.com.hk",
             "http://127.0.0.1:8000",
             "http://localhost:8000",
         ],
@@ -101,6 +104,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
+        google_provider = ""
+        if resolved_settings.google_jobs_provider.strip().lower() == "searchapi" and resolved_settings.searchapi_api_key:
+            google_provider = "searchapi"
+        elif resolved_settings.serpapi_api_key:
+            google_provider = "serpapi"
+        elif resolved_settings.searchapi_api_key:
+            google_provider = "searchapi"
         return {
             "status": "ok",
             "db_path": str(resolved_settings.resolved_db_path),
@@ -111,6 +121,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "telegram_configured": bool(
                 resolved_settings.telegram_bot_token and resolved_settings.telegram_chat_id
             ),
+            "google_jobs_api_configured": bool(google_provider),
+            "google_jobs_provider": google_provider,
         }
 
     @app.get("/api/stats", response_model=DashboardStatsOut)
@@ -256,9 +268,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return {"run_id": res["run_id"], **res["summary"]}
 
     @app.get("/api/bookmarklet")
-    async def get_bookmarklet(request: Request) -> dict[str, str]:
+    async def get_bookmarklet(request: Request) -> dict[str, Any]:
         origin = str(request.base_url).rstrip("/")
-        return {"bookmarklet": build_bookmarklet_code(origin), "origin": origin}
+        return {
+            "bookmarklet": build_bookmarklet_code(origin),
+            "origin": origin,
+            "google_jobs_links": GoogleJobsConnector.build_quick_launch_links(
+                get_profile(),
+                hl=resolved_settings.google_jobs_hl,
+                gl=resolved_settings.google_jobs_gl,
+            ),
+        }
 
     @app.post("/api/demo/seed")
     async def seed_demo() -> dict[str, Any]:

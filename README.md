@@ -1,17 +1,17 @@
 # JobSeek — Daily HK Job Diff & Triage Platform
 
-A local-first job discovery and daily diff dashboard tailored for **Hong Kong** roles across **Data**, **AI / ML**, **Consultant**, and **Analyst** tracks on **JobsDB**, **LinkedIn**, and **CTgoodjobs**.
+A local-first job discovery and daily diff dashboard tailored for **Hong Kong** roles across **Data**, **AI / ML**, **Consultant**, and **Analyst** tracks on **JobsDB**, **LinkedIn**, **CTgoodjobs**, and **Google Jobs**.
 
 ## Core Features
 
 - **True Daily Diff Engine**: Tracks historical snapshots in SQLite (`data/jobseek.db`) and classifies every listing into `NEW`, `UPDATED` (with line-by-line JD diff), `REPOST` (same company/role refreshed with a new ID), `SEEN`, and `CLOSED`.
-- **Cross-Platform Deduplication**: Merges identical openings posted across JobsDB, LinkedIn, and CTgoodjobs into a single canonical card with all source links.
+- **Cross-Platform Deduplication**: Merges identical openings posted across JobsDB, LinkedIn, CTgoodjobs, and Google Jobs into a single canonical card with all source links.
 - **HK Noise & Freshness Filtering**: Automatically filters out listings older than your freshness window (default `7` days), senior/manager roles (`> 3.5` yrs experience or senior titles), and false-positive titles (`Property Consultant`, `Beauty Consultant`, `Sales Consultant`, `Lab/QC Analyst`, `CPA/Audit`, `Data Entry`, etc.).
 - **Explainable CV Fit Scoring**: Matches each listing against your skills (`Python`, `SQL`, `LLM`, `RAG`, `Dify`, `FastAPI`, `Docker`, `LightGBM`, `PyTorch`, `Tableau`, `BigQuery`, `UiPath`, etc.) and highlights matched vs stretch skills.
 - **Zero-Anti-Bot-Friction Importers**:
-  - Polite live fetchers for JobsDB, CTgoodjobs, and LinkedIn guest endpoints (respects rate limits/bot walls without bypassing).
-  - **1-Click Browser Bookmarklet** (+ clipboard fallback) to capture visible cards directly from your logged-in Chrome/Safari tab.
-  - **Job Alert Email Parser** (`.eml` upload, raw paste, or IMAP sync) for JobsDB, LinkedIn, and CTgoodjobs daily email alerts.
+  - Polite live fetchers for JobsDB, CTgoodjobs, LinkedIn guest endpoints, and Google Jobs (via optional SerpAPI / SearchAPI.io free tier — respects rate limits/bot walls without bypassing).
+  - **1-Click Browser Bookmarklet** (+ clipboard fallback and quick-launch Google Jobs HK search links) to capture visible cards directly from your logged-in Chrome/Safari tab.
+  - **Job Alert Email Parser** (`.eml` upload, raw paste, or IMAP sync) for JobsDB, LinkedIn, CTgoodjobs, and Google Jobs daily email alerts.
 
 ## Quick Start
 
@@ -41,6 +41,7 @@ You can either:
 ## Optional Configuration (`.env`)
 
 Copy `.env.example` to `.env` to enable:
+- **Google Jobs Live Aggregator**: Set `JOBSEEK_SERPAPI_API_KEY` (250 free searches/mo on SerpAPI) or `JOBSEEK_SEARCHAPI_API_KEY` (SearchAPI.io) so **Fetch Latest** automatically pulls Google Jobs Hong Kong results alongside JobsDB, LinkedIn, and CTgoodjobs. Without an API key, you can still ingest Google Jobs for free via the **1-Click Bookmarklet** (using the quick-launch links in **Import / Bookmarklet**) or Google Jobs alert emails.
 - **AI Fit Summary**: Set `JOBSEEK_LLM_API_KEY` (works with OpenAI, OpenRouter, or any OpenAI-compatible endpoint).
 - **IMAP Alert Sync**: Set `JOBSEEK_IMAP_HOST`, `JOBSEEK_IMAP_USERNAME`, and `JOBSEEK_IMAP_PASSWORD`.
 - **Telegram Daily Digest**: Set `JOBSEEK_TELEGRAM_BOT_TOKEN` and `JOBSEEK_TELEGRAM_CHAT_ID`.

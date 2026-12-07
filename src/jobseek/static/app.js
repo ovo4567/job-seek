@@ -18,6 +18,20 @@ const state = {
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
+const SOURCE_LABELS = {
+  jobsdb: "JobsDB",
+  linkedin: "LinkedIn",
+  ctgoodjobs: "CTgoodjobs",
+  google_jobs: "Google Jobs",
+  email: "Email",
+  manual: "Manual",
+};
+
+function formatSourceName(src) {
+  const key = String(src || "").toLowerCase();
+  return SOURCE_LABELS[key] || src || "Unknown";
+}
+
 function esc(str) {
   const div = document.createElement("div");
   div.textContent = str == null ? "" : String(str);
@@ -69,6 +83,12 @@ async function loadHealth() {
     imapBox.textContent = state.health.imap_configured
       ? "IMAP credentials detected in .env — ready to sync."
       : "IMAP not configured yet. Add JOBSEEK_IMAP_HOST / USERNAME / PASSWORD in .env.";
+  }
+  const gjBox = $("#google-jobs-status-box");
+  if (gjBox) {
+    gjBox.textContent = state.health.google_jobs_api_configured
+      ? `Google Jobs live Fetch enabled via ${state.health.google_jobs_provider}.`
+      : "Google Jobs live Fetch is optional: add JOBSEEK_SERPAPI_API_KEY (250 free/mo) or JOBSEEK_SEARCHAPI_API_KEY in .env — or capture free via the links below + bookmarklet.";
   }
 }
 
@@ -142,7 +162,7 @@ function renderJobList() {
     .map((job) => {
       const scoreClass = job.fit_score >= 78 ? "score-high" : job.fit_score >= 55 ? "score-mid" : "score-low";
       const sourceBadges = Array.from(new Set(job.sources.map((s) => s.source)))
-        .map((s) => `<span class="badge badge-source">${esc(s)}</span>`)
+        .map((s) => `<span class="badge badge-source">${esc(formatSourceName(s))}</span>`)
         .join("");
       const demoBadge = job.is_demo ? `<span class="badge badge-DEMO">DEMO</span>` : "";
       const yoeText =
@@ -220,7 +240,7 @@ function renderJobDetail(detail) {
   const sourceButtons = job.sources
     .map(
       (s) =>
-        `<a class="btn btn-secondary btn-sm" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(s.source)} ↗</a>`
+        `<a class="btn btn-secondary btn-sm" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(formatSourceName(s.source))} ↗</a>`
     )
     .join("");
 
@@ -266,7 +286,7 @@ function renderJobDetail(detail) {
   const snapshotHtml = snapshots
     .map(
       (snap) =>
-        `<div class="muted" style="margin-bottom:4px;">[${esc(snap.diff_event)}] ${esc(snap.source)} · ${formatRelTime(snap.captured_at)} (${esc(snap.captured_at.slice(0, 16))})</div>`
+        `<div class="muted" style="margin-bottom:4px;">[${esc(snap.diff_event)}] ${esc(formatSourceName(snap.source))} · ${formatRelTime(snap.captured_at)} (${esc(snap.captured_at.slice(0, 16))})</div>`
     )
     .join("");
 
@@ -435,7 +455,7 @@ async function triggerFetch() {
     });
     const sum = res.summary || {};
     const srcNotes = Object.values(sum.sources || {})
-      .map((s) => `${s.source}:${s.status}(${s.fetched_count})`)
+      .map((s) => `${formatSourceName(s.source)}:${s.status}(${s.fetched_count})`)
       .join(", ");
     toast(`Fetch ${res.status}: +${sum.new || 0} new, ${sum.repost || 0} reposts [${srcNotes}]`, res.status === "failed" ? "error" : "success");
     await refreshAll();
@@ -477,6 +497,18 @@ async function openImportModal() {
   const res = await api("/api/bookmarklet");
   state.bookmarklet = res.bookmarklet;
   $("#bookmarklet-link").setAttribute("href", res.bookmarklet);
+  const linksRow = $("#google-jobs-quick-links");
+  if (linksRow) {
+    const links = res.google_jobs_links || [];
+    linksRow.innerHTML = links.length
+      ? links
+          .map(
+            (item) =>
+              `<a class="btn btn-secondary btn-sm" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.query)} ↗</a>`
+          )
+          .join("")
+      : `<span class="muted">Add queries in Settings to generate Google Jobs quick links.</span>`;
+  }
   openModal("modal-import");
 }
 
@@ -494,7 +526,7 @@ async function openRunsModal() {
       const perSource = Object.values(s.sources || {})
         .map(
           (src) =>
-            `<div class="muted" style="font-size:12px;">• <strong>${esc(src.source)}</strong>: ${esc(src.status)} — ${src.fetched_count} fetched (+${src.new_count} new, ${src.repost_count} reposts) ${src.message ? `— ${esc(src.message)}` : ""}</div>`
+            `<div class="muted" style="font-size:12px;">• <strong>${esc(formatSourceName(src.source))}</strong>: ${esc(src.status)} — ${src.fetched_count} fetched (+${src.new_count} new, ${src.repost_count} reposts) ${src.message ? `— ${esc(src.message)}` : ""}</div>`
         )
         .join("");
       return `

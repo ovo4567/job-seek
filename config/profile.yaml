@@ -21,6 +21,7 @@ search:
     - "jobsdb"
     - "linkedin"
     - "ctgoodjobs"
+    - "google_jobs"
   queries:
     - query: "data analyst"
       track: "Analyst"

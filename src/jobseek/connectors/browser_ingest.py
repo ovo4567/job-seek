@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from urllib.parse import unquote
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +14,7 @@ from jobseek.normalize import parse_posted_datetime
 _JOBSDB_ID_RE = re.compile(r"/job/(\d+)")
 _LINKEDIN_ID_RE = re.compile(r"/jobs/view/(?:[^/]*-)?(\d{6,})|currentJobId=(\d{6,})")
 _CT_ID_RE = re.compile(r"/job/[^/]*?(\d{5,})|job_id=(\d+)")
+_GOOGLE_JOBS_ID_RE = re.compile(r"htidocid=([^&#\s]+)", re.IGNORECASE)
 
 
 class BrowserCapturedJob(BaseModel):
@@ -48,7 +50,10 @@ def normalize_browser_payload(payload: BrowserIngestPayload) -> list[RawJobPosti
         if not title or not url:
             continue
 
-        source = item.source.strip().lower() or _infer_source_from_url(url or payload.page_url)
+        inferred = _infer_source_from_url(url)
+        if inferred == "manual" and payload.page_url:
+            inferred = _infer_source_from_url(payload.page_url)
+        source = item.source.strip().lower() or inferred
         job_id = item.source_job_id.strip() or _infer_job_id(source, url, title)
         if (source, job_id) in seen:
             continue
@@ -73,7 +78,7 @@ def normalize_browser_payload(payload: BrowserIngestPayload) -> list[RawJobPosti
 
 
 def build_bookmarklet_code(server_origin: str = "http://127.0.0.1:8000") -> str:
-    """Generate a single-line bookmarklet that extracts visible jobs on JobsDB/LinkedIn/CTgoodjobs."""
+    """Generate a single-line bookmarklet that extracts visible jobs on JobsDB/LinkedIn/CTgoodjobs/Google Jobs."""
     endpoint = f"{server_origin.rstrip('/')}/api/ingest/browser"
     js = f"""(async()=>{{
 const u=location.href,jobs=[];
@@ -113,6 +118,42 @@ if(u.includes('jobsdb.com')){{
       try{{const ld=JSON.parse(sc.textContent);if(ld['@type']==='ItemList'&&Array.isArray(ld.itemListElement))ld.itemListElement.forEach(it=>add('ctgoodjobs','',it.url,it.name,'','Hong Kong','','',''));}}catch(_e){{}}
     }});
   }}
+}}else if(u.includes('google.')&&(u.includes('htl;jobs')||u.includes('htidocid')||u.includes('htivrt=jobs'))){{
+  const cards=document.querySelectorAll('div.EimVGf,li.iFjolb,div.PwjeAc,div[data-encoded-attraction],[role="treeitem"]');
+  const seenG=new Set();
+  cards.forEach(el=>{{
+    const tEl=el.querySelector('.tNxQIb,.BjJfJf,[role="heading"],h2,h3');
+    const t=tEl?tEl.innerText.trim():'';
+    if(!t||t.length<2)return;
+    const cEl=el.querySelector('.vNEEBe,.a3jPc,.wHYlTd.MKCbgd');
+    const lEl=el.querySelector('.Qk80Jf,.FqK3wc');
+    const pEl=el.querySelector('span[aria-label*="ago"],span[aria-label*="Today"],span[aria-label*="today"],.SuWscb');
+    const sEl=el.querySelector('span[aria-label*="Salary"],span[aria-label*="HK$"],span[aria-label*="$"]');
+    const lnk=el.querySelector('a[href*="htidocid"],a[href^="http"]');
+    const share=el.getAttribute('data-share-url')||el.querySelector('[data-share-url]')?.getAttribute('data-share-url')||'';
+    const rawUrl=share||(lnk?lnk.href:'')||u;
+    const idM=rawUrl.match(/htidocid=([^&#]+)/i);
+    const id=idM?decodeURIComponent(idM[1]):'';
+    const comp=cEl?cEl.innerText.trim():'';
+    const key=(id||(t+'::'+comp)).toLowerCase();
+    if(seenG.has(key))return;
+    seenG.add(key);
+    const posted=pEl?(pEl.getAttribute('aria-label')||pEl.innerText):'';
+    const sal=sEl?(sEl.getAttribute('aria-label')||sEl.innerText):'';
+    add('google_jobs',id,rawUrl,t,comp,lEl?lEl.innerText.trim():'Hong Kong','',sal,posted);
+  }});
+  const dPane=document.querySelector('#gws-plugins-horizon-jobs__job_details_page,div.whazf,div.pE8vnd');
+  if(dPane){{
+    const dTitle=(dPane.querySelector('h2.KLsYvd,h1,h2,[role="heading"]')?.innerText||'').trim();
+    const dComp=(dPane.querySelector('.nJlQNd,.vNEEBe,.a3jPc')?.innerText||'').trim();
+    const dDesc=(dPane.querySelector('.HBvzbc,.YgLbBe,[data-attrid*="description"]')?.innerText||'').trim();
+    const applyA=Array.from(dPane.querySelectorAll('a[href^="http"]')).find(a=>!a.href.includes('google.'));
+    const curIdM=u.match(/htidocid=([^&#]+)/i);
+    const curId=curIdM?decodeURIComponent(curIdM[1]):'';
+    const match=jobs.find(j=>(curId&&j.source_job_id===curId)||(dTitle&&j.title.toLowerCase()===dTitle.toLowerCase()));
+    if(match){{if(dDesc)match.description=dDesc;if(applyA)match.url=applyA.href;if(dComp&&!match.company)match.company=dComp;}}
+    else if(dTitle){{add('google_jobs',curId,applyA?applyA.href:u,dTitle,dComp,'Hong Kong',dDesc,'','');}}
+  }}
 }}
 if(!jobs.length){{alert('JobSeek: No job cards found on this page.');return;}}
 const payload=JSON.stringify({{page_url:u,jobs}});
@@ -138,6 +179,8 @@ def _infer_source_from_url(url: str) -> str:
         return "linkedin"
     if "ctgoodjobs.hk" in lower:
         return "ctgoodjobs"
+    if "google." in lower and ("htl;jobs" in lower or "htidocid=" in lower or "htivrt=jobs" in lower):
+        return "google_jobs"
     return "manual"
 
 
@@ -154,4 +197,11 @@ def _infer_job_id(source: str, url: str, title: str) -> str:
         m = _CT_ID_RE.search(url)
         if m:
             return m.group(1) or m.group(2)
+    elif source == "google_jobs":
+        m = _GOOGLE_JOBS_ID_RE.search(url)
+        if m:
+            raw_id = unquote(m.group(1)).strip()
+            if len(raw_id) <= 80 and not any(ch.isspace() for ch in raw_id):
+                return raw_id
+            return "gj_" + hashlib.sha1(raw_id.encode("utf-8")).hexdigest()[:20]
     return hashlib.sha1(f"{url}::{title}".encode()).hexdigest()[:12]

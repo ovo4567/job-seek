@@ -20,10 +20,15 @@ from jobseek.models import RawJobPosting
 _JOBSDB_URL_RE = re.compile(r"https?://[^\s\"'<>]*jobsdb\.com[^\s\"'<>]*", re.IGNORECASE)
 _LINKEDIN_URL_RE = re.compile(r"https?://[^\s\"'<>]*linkedin\.com[^\s\"'<>]*", re.IGNORECASE)
 _CTGOODJOBS_URL_RE = re.compile(r"https?://[^\s\"'<>]*ctgoodjobs\.hk[^\s\"'<>]*", re.IGNORECASE)
+_GOOGLE_JOBS_URL_RE = re.compile(
+    r"https?://[^\s\"'<>]*google\.[a-z.]+/[^\s\"'<>]*(?:htl;jobs|htidocid|htivrt=jobs|/url\?)[^\s\"'<>]*",
+    re.IGNORECASE,
+)
 
 _JOBSDB_ID_RE = re.compile(r"/job/(\d+)")
 _LINKEDIN_ID_RE = re.compile(r"/jobs/view/(?:[^/]*-)?(\d{6,})|[?&]currentJobId=(\d{6,})")
 _CT_ID_RE = re.compile(r"/job/[^/]*?(\d{5,})|[?&]job_id=(\d+)")
+_GOOGLE_JOBS_ID_RE = re.compile(r"htidocid=([^&#\s]+)", re.IGNORECASE)
 
 
 def parse_eml_bytes(raw_bytes: bytes) -> list[RawJobPosting]:
@@ -113,6 +118,7 @@ def parse_alert_text(
             _JOBSDB_URL_RE.findall(line)
             + _LINKEDIN_URL_RE.findall(line)
             + _CTGOODJOBS_URL_RE.findall(line)
+            + _GOOGLE_JOBS_URL_RE.findall(line)
         )
         for raw_url in urls:
             unwrapped = _unwrap_redirect_url(raw_url)
@@ -178,7 +184,14 @@ def fetch_imap_alert_emails(
                     subject = str(msg.get("Subject") or "").lower()
                     if not any(
                         kw in sender or kw in subject
-                        for kw in ("jobsdb", "linkedin", "ctgoodjobs", "job alert")
+                        for kw in (
+                            "jobsdb",
+                            "linkedin",
+                            "ctgoodjobs",
+                            "job alert",
+                            "new jobs for",
+                            "jobs-noreply@google.com",
+                        )
                     ):
                         continue
                     for post in parse_email_message(msg):
@@ -231,19 +244,28 @@ def _detect_source_hint(sender: str, subject: str, body: str) -> str:
         return "linkedin"
     if "ctgoodjobs" in combined:
         return "ctgoodjobs"
+    if "google" in combined and ("htidocid" in combined or "htl;jobs" in combined or "jobs-noreply@google" in combined):
+        return "google_jobs"
     return "email"
 
 
 def _unwrap_redirect_url(url: str) -> str:
-    """Unwrap common email click-tracking redirects if target URL is in query params."""
-    parsed = urlparse(url)
-    qs = parse_qs(parsed.query)
-    for key in ("url", "u", "redirect", "target", "dest", "q"):
-        if qs.get(key):
-            candidate = unquote(qs[key][0])
-            if candidate.startswith("http"):
-                return candidate
-    return url
+    """Unwrap common email click-tracking redirects (including google.com/url) up to 2 hops."""
+    current = url
+    for _ in range(2):
+        parsed = urlparse(current)
+        qs = parse_qs(parsed.query)
+        next_url = ""
+        for key in ("url", "u", "redirect", "target", "dest", "q"):
+            if qs.get(key):
+                candidate = unquote(qs[key][0])
+                if candidate.startswith("http"):
+                    next_url = candidate
+                    break
+        if not next_url or next_url == current:
+            break
+        current = next_url
+    return current
 
 
 def _classify_job_url(url: str) -> tuple[str, str, str] | None:
@@ -266,6 +288,18 @@ def _classify_job_url(url: str) -> tuple[str, str, str] | None:
         if "/job/" in lower:
             job_id = hashlib.sha1(url.split("?")[0].encode("utf-8")).hexdigest()[:12]
             return "ctgoodjobs", job_id, url.split("?")[0]
+    if "google." in lower and ("htidocid=" in lower or "htl;jobs" in lower or "htivrt=jobs" in lower):
+        m = _GOOGLE_JOBS_ID_RE.search(url)
+        if m:
+            raw_id = unquote(m.group(1)).strip()
+            job_id = (
+                raw_id
+                if len(raw_id) <= 80 and not any(ch.isspace() for ch in raw_id)
+                else "gj_" + hashlib.sha1(raw_id.encode("utf-8")).hexdigest()[:20]
+            )
+            return "google_jobs", job_id, url
+        job_id = "gj_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:20]
+        return "google_jobs", job_id, url
     return None
 
 
@@ -275,11 +309,17 @@ def _is_boilerplate_link_text(title: str) -> bool:
         "view job",
         "apply now",
         "see all jobs",
+        "see more jobs",
+        "view more jobs",
         "unsubscribe",
         "manage alerts",
+        "manage your job alerts",
+        "turn off alerts",
         "jobsdb",
         "linkedin",
         "ctgoodjobs",
+        "google",
+        "google jobs",
         "learn more",
     }
 

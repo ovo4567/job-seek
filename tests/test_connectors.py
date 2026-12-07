@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from email.message import EmailMessage
 
-from jobseek.config import ProfileConfig, SearchQueryConfig
+import httpx
+
+from jobseek.config import AppSettings, ProfileConfig, SearchQueryConfig
 from jobseek.connectors.base import looks_like_anti_bot_or_gate
 from jobseek.connectors.browser_ingest import (
     BrowserCapturedJob,
@@ -15,6 +18,7 @@ from jobseek.connectors.browser_ingest import (
 )
 from jobseek.connectors.ctgoodjobs import CTgoodjobsConnector
 from jobseek.connectors.email_parser import parse_eml_bytes
+from jobseek.connectors.google_jobs import GoogleJobsConnector
 from jobseek.connectors.jobsdb import JobsDBConnector
 from jobseek.connectors.linkedin import LinkedInConnector
 
@@ -198,4 +202,167 @@ def test_eml_alert_parser_and_browser_capture() -> None:
     assert len(norm) == 1
     assert norm[0].source == "jobsdb"
     assert norm[0].source_job_id == "88776655"
-    assert build_bookmarklet_code("http://127.0.0.1:8000").startswith("javascript:")
+    bm = build_bookmarklet_code("http://127.0.0.1:8000")
+    assert bm.startswith("javascript:")
+    assert "htl;jobs" in bm
+
+
+def test_google_jobs_connector_api_html_email_and_bookmarklet() -> None:
+    profile = ProfileConfig()
+    profile.search.queries = [
+        SearchQueryConfig(query="data analyst", track="Analyst"),
+        SearchQueryConfig(query="business analyst data", track="Analyst"),
+        SearchQueryConfig(query="data scientist", track="Data"),
+        SearchQueryConfig(query="ai engineer", track="AI / ML"),
+        SearchQueryConfig(query="genai llm", track="AI / ML"),
+        SearchQueryConfig(query="analytics consultant", track="Consultant"),
+    ]
+
+    # Unconfigured without API key returns clean unconfigured status without network call
+    unconfigured = GoogleJobsConnector(
+        profile,
+        settings=AppSettings(serpapi_api_key="", searchapi_api_key=""),
+    )
+    unconf_outcome = asyncio.run(unconfigured.fetch())
+    assert unconf_outcome.postings == []
+    assert unconf_outcome.report.status == "unconfigured"
+    assert unconf_outcome.clean_sweep is False
+
+    # Track grouping keeps API calls <= 4
+    grouped = unconfigured._select_queries()
+    assert len(grouped) == 4
+
+    # Quick launch browser URLs
+    quick_links = GoogleJobsConnector.build_quick_launch_links(profile)
+    assert len(quick_links) == 6
+    assert "ibp=htl;jobs" in quick_links[0]["url"]
+    assert "gl=hk" in quick_links[0]["url"]
+
+    # SerpAPI / SearchAPI payload parsing (prefers direct company portal link)
+    sample_api_payload = {
+        "jobs_results": [
+            {
+                "job_id": "RmU5q8_4OAUvddQhAAAAAA==",
+                "title": "Associate AI Engineer",
+                "company_name": "HSBC Hong Kong",
+                "location": "Hong Kong",
+                "via": "via LinkedIn",
+                "description": "Build RAG and FastAPI pipelines in Python.",
+                "detected_extensions": {
+                    "posted_at": "18 hours ago",
+                    "schedule_type": "Full-time",
+                    "salary": "HK$35,000 a month",
+                    "work_from_home": True,
+                },
+                "apply_options": [
+                    {"title": "LinkedIn", "link": "https://www.linkedin.com/jobs/view/4123456789"},
+                    {"title": "HSBC Careers", "link": "https://mycareer.hsbc.com/en_GB/external/PipelineDetail/12345"},
+                ],
+            },
+            {
+                "job_id": "x" * 120,
+                "title": "Junior Data Scientist",
+                "company_name": "Cathay Pacific",
+                "location": "Hong Kong",
+                "job_highlights": [
+                    {"title": "Qualifications", "items": ["Python and SQL", "1-3 years experience"]}
+                ],
+                "extensions": ["2 days ago", "Full-time", "Hybrid"],
+                "share_link": "https://www.google.com/search?q=cathay&ibp=htl;jobs#htidocid=abc",
+            },
+        ]
+    }
+    parsed = GoogleJobsConnector.parse_api_response(sample_api_payload, query_track_hint="AI / ML")
+    assert len(parsed) == 2
+    assert parsed[0].source == "google_jobs"
+    assert parsed[0].source_job_id == "RmU5q8_4OAUvddQhAAAAAA=="
+    assert parsed[0].url == "https://mycareer.hsbc.com/en_GB/external/PipelineDetail/12345"
+    assert parsed[0].work_mode == "Remote"
+    assert parsed[0].salary_text == "HK$35,000 a month"
+    assert parsed[0].employment_type == "Full-time"
+    assert parsed[1].source_job_id.startswith("gj_")
+    assert parsed[1].work_mode == "Hybrid"
+    assert "Python and SQL" in parsed[1].description
+
+    # Mocked async live fetch via SerpAPI transport
+    async def _run_mock_fetch() -> object:
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.host == "serpapi.com"
+            assert request.url.params["engine"] == "google_jobs"
+            assert request.url.params["gl"] == "hk"
+            return httpx.Response(200, json=sample_api_payload)
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            conn = GoogleJobsConnector(
+                profile,
+                client=client,
+                settings=AppSettings(serpapi_api_key="test-key-secret"),
+            )
+            return await conn.fetch()
+
+    outcome = asyncio.run(_run_mock_fetch())
+    assert outcome.report.status == "ok"
+    assert outcome.clean_sweep is True
+    assert len(outcome.postings) == 2
+
+    # JSON-LD HTML fallback
+    ld_html = """
+    <html><script type="application/ld+json">
+    {"@type": "JobPosting", "title": "Analytics Consultant", "hiringOrganization": {"name": "PwC HK"},
+     "url": "https://pwc.example.com/jobs/1", "datePosted": "2026-12-06", "description": "<p>SQL & Tableau</p>"}
+    </script></html>
+    """
+    ld_parsed = GoogleJobsConnector.parse_search_html(ld_html, query_track_hint="Consultant")
+    assert len(ld_parsed) == 1
+    assert ld_parsed[0].source == "google_jobs"
+    assert ld_parsed[0].company == "PwC HK"
+
+    # Google Jobs browser capture normalization
+    g_payload = BrowserIngestPayload(
+        page_url="https://www.google.com/search?q=data+analyst+hong+kong&ibp=htl;jobs",
+        jobs=[
+            BrowserCapturedJob(
+                url="https://www.google.com/search?q=data+analyst&ibp=htl;jobs#fpstate=tldetail&htivrt=jobs&htidocid=RmU5q8_4OAUvddQhAAAAAA%3D%3D",
+                title="Data Analyst",
+                company="Mox Bank",
+                posted_label="a day ago",
+            ),
+            BrowserCapturedJob(
+                url="https://careers.dbs.com/jobs/999",
+                title="AI Specialist",
+                company="DBS Bank",
+                posted_label="2 hours ago",
+            ),
+        ],
+    )
+    g_norm = normalize_browser_payload(g_payload)
+    assert len(g_norm) == 2
+    assert g_norm[0].source == "google_jobs"
+    assert g_norm[0].source_job_id == "RmU5q8_4OAUvddQhAAAAAA=="
+    assert g_norm[0].posted_at is not None
+    assert g_norm[1].source == "google_jobs"
+
+    # Google Jobs alert email (.eml) parsing with google.com/url redirect unwrapping
+    g_msg = EmailMessage()
+    g_msg["From"] = "jobs-noreply@google.com"
+    g_msg["Subject"] = "New jobs for data analyst in Hong Kong"
+    g_msg["Date"] = "Mon, 07 Dec 2026 08:30:00 +0800"
+    g_msg.set_content("View jobs")
+    g_msg.add_alternative(
+        """
+        <html><body>
+          <div>
+            <a href="https://www.google.com/url?q=https%3A%2F%2Fwww.google.com%2Fsearch%3Fq%3Ddata%2Banalyst%26ibp%3Dhtl%3Bjobs%23htidocid%3DAlertJob12345">Junior Decision Analytics Analyst</a>
+            <div>HKEX</div>
+            <div>Central, Hong Kong</div>
+          </div>
+        </body></html>
+        """,
+        subtype="html",
+    )
+    g_email_jobs = parse_eml_bytes(g_msg.as_bytes())
+    assert len(g_email_jobs) == 1
+    assert g_email_jobs[0].source == "google_jobs"
+    assert g_email_jobs[0].source_job_id == "AlertJob12345"
+    assert g_email_jobs[0].company == "HKEX"

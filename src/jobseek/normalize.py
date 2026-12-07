@@ -59,6 +59,11 @@ _REL_TIME_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SINGULAR_REL_RE = re.compile(
+    r"\b(?:a|an)\s+(minute|min|hour|hr|day|week|wk|month|mo)\s+ago\b",
+    re.IGNORECASE,
+)
+
 _COMPACT_REL_RE = re.compile(r"^(\d+)\s*([mhdw])(?:\s*ago)?$", re.IGNORECASE)
 
 
@@ -242,6 +247,11 @@ def parse_posted_datetime(
         qty = int(rel_match.group(1))
         unit = rel_match.group(2).lower()
         return _subtract_unit(ref, qty, unit)
+
+    singular_match = _SINGULAR_REL_RE.search(lower)
+    if singular_match:
+        unit = singular_match.group(1).lower()
+        return _subtract_unit(ref, 1, unit)
 
     compact_match = _COMPACT_REL_RE.match(lower)
     if compact_match:

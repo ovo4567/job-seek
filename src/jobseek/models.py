@@ -15,6 +15,7 @@ class JobSource(str, Enum):
     JOBSDB = "jobsdb"
     LINKEDIN = "linkedin"
     CTGOODJOBS = "ctgoodjobs"
+    GOOGLE_JOBS = "google_jobs"
     EMAIL = "email"
     MANUAL = "manual"
 

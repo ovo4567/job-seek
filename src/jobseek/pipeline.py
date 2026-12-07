@@ -16,6 +16,7 @@ from jobseek.connectors.email_parser import (
     parse_alert_text,
     parse_eml_bytes,
 )
+from jobseek.connectors.google_jobs import GoogleJobsConnector
 from jobseek.connectors.jobsdb import JobsDBConnector
 from jobseek.connectors.linkedin import LinkedInConnector
 from jobseek.db import Database
@@ -30,6 +31,7 @@ def build_connectors(
     profile: ProfileConfig,
     sources: list[str] | None = None,
     db: Database | None = None,
+    settings: AppSettings | None = None,
 ) -> dict[str, BaseConnector]:
     """Instantiate enabled live job board connectors."""
     wanted = [s.lower() for s in (sources or profile.search.sources)]
@@ -37,15 +39,25 @@ def build_connectors(
         "jobsdb": JobsDBConnector,
         "linkedin": LinkedInConnector,
         "ctgoodjobs": CTgoodjobsConnector,
+        "google_jobs": GoogleJobsConnector,
     }
-    return {
-        name: available[name](
-            profile,
-            known_enriched_ids=(db.get_enriched_source_job_ids(name) if db else None),
-        )
-        for name in wanted
-        if name in available
-    }
+    connectors: dict[str, BaseConnector] = {}
+    for name in wanted:
+        if name not in available:
+            continue
+        known_ids = db.get_enriched_source_job_ids(name) if db else None
+        if name == "google_jobs":
+            connectors[name] = GoogleJobsConnector(
+                profile,
+                known_enriched_ids=known_ids,
+                settings=settings,
+            )
+        else:
+            connectors[name] = available[name](
+                profile,
+                known_enriched_ids=known_ids,
+            )
+    return connectors
 
 
 class JobPipeline:
@@ -71,7 +83,12 @@ class JobPipeline:
         notify: bool = False,
     ) -> dict[str, Any]:
         """Run configured live connectors, diff results, and persist run summary."""
-        connectors = build_connectors(self.profile, sources=sources, db=self.db)
+        connectors = build_connectors(
+            self.profile,
+            sources=sources,
+            db=self.db,
+            settings=self.settings,
+        )
         source_names = list(connectors.keys())
         run_id = self.db.create_run(trigger_type=trigger_type, sources=source_names)
 
@@ -102,9 +119,14 @@ class JobPipeline:
 
         summary = self._summarize_reports(reports, closed_count=closed_total)
         statuses = {r.status for r in reports.values()}
-        if not statuses or statuses == {"ok"} or statuses <= {"ok", "empty"}:
+        active_statuses = {st for st in statuses if st != "unconfigured"}
+        if not statuses:
             run_status = "completed"
-        elif any(st in ("ok", "partial") for st in statuses):
+        elif not active_statuses:
+            run_status = "partial"
+        elif active_statuses <= {"ok", "empty"}:
+            run_status = "completed"
+        elif any(st in ("ok", "partial") for st in active_statuses):
             run_status = "partial"
         else:
             run_status = "partial" if summary["new"] or summary["seen"] else "failed"

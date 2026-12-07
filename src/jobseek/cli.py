@@ -38,7 +38,7 @@ def serve(host: str, port: int, reload: bool) -> None:
 
 
 @main.command()
-@click.option("--sources", default="", help="Comma-separated sources (jobsdb,linkedin,ctgoodjobs).")
+@click.option("--sources", default="", help="Comma-separated sources (jobsdb,linkedin,ctgoodjobs,google_jobs).")
 @click.option("--notify", is_flag=True, help="Send macOS/Telegram daily diff notification.")
 def fetch(sources: str, notify: bool) -> None:
     """Fetch latest listings, compute snapshot diff, and score against your CV."""

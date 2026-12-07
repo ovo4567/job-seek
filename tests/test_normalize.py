@@ -42,6 +42,8 @@ def test_parse_posted_datetime_formats() -> None:
     assert parse_posted_datetime("3 days ago", now=ref) == ref - timedelta(days=3)
     assert parse_posted_datetime("2d", now=ref) == ref - timedelta(days=2)
     assert parse_posted_datetime("12 hours ago", now=ref) == ref - timedelta(hours=12)
+    assert parse_posted_datetime("a day ago", now=ref) == ref - timedelta(days=1)
+    assert parse_posted_datetime("an hour ago", now=ref) == ref - timedelta(hours=1)
     parsed_hk = parse_posted_datetime("05 Dec 2026", now=ref)
     assert parsed_hk is not None and parsed_hk.year == 2026 and parsed_hk.month == 12 and parsed_hk.day == 5
 

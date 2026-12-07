@@ -638,6 +638,20 @@ textarea {
   margin-bottom: 14px;
 }
 
+.quick-links-box {
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+
+.quick-links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .field-label {
   display: block;
   font-size: 12px;

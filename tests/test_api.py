@@ -116,3 +116,39 @@ def test_browser_ingest_email_ingest_and_profile_reevaluation(tmp_path: Path) ->
 
     filtered = client.get("/api/jobs?tab=filtered").json()
     assert any(j["company"] == "Mox Bank" for j in filtered)
+
+    # Verify Google Jobs health fields, quick-launch bookmarklet links, and source filtering
+    health = client.get("/api/health").json()
+    assert "google_jobs_api_configured" in health
+    assert "google_jobs_provider" in health
+
+    bm_resp = client.get("/api/bookmarklet").json()
+    assert bm_resp["bookmarklet"].startswith("javascript:")
+    assert len(bm_resp["google_jobs_links"]) >= 1
+    assert "ibp=htl;jobs" in bm_resp["google_jobs_links"][0]["url"]
+
+    gj_ingest = client.post(
+        "/api/ingest/browser",
+        json={
+            "page_url": "https://www.google.com/search?q=ai+engineer+hong+kong&ibp=htl;jobs",
+            "jobs": [
+                {
+                    "source": "google_jobs",
+                    "source_job_id": "GJob998877",
+                    "url": "https://careers.cathaypacific.com/jobs/ai-engineer-998877",
+                    "title": "AI Engineer (GenAI)",
+                    "company": "Cathay Pacific",
+                    "location": "Hong Kong",
+                    "description": "Python, LLM, RAG, FastAPI. Fresh graduates welcome.",
+                    "posted_label": "a day ago",
+                }
+            ],
+        },
+    )
+    assert gj_ingest.status_code == 200
+    assert gj_ingest.json()["new"] == 1
+
+    gj_jobs = client.get("/api/jobs?tab=new&source=google_jobs").json()
+    assert len(gj_jobs) == 1
+    assert gj_jobs[0]["company"] == "Cathay Pacific"
+    assert gj_jobs[0]["sources"][0]["source"] == "google_jobs"
