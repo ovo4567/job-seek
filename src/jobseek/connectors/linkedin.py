@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 from urllib.parse import quote_plus
 
 import httpx
@@ -85,13 +86,13 @@ class LinkedInConnector(BaseConnector):
                     seen_ids.add(item.source_job_id)
                     postings.append(item)
 
-            detail_cap = min(self.profile.search.fetch_details_limit, 6)
+            detail_cap = min(self.profile.search.fetch_details_limit, 10)
             if any_success and not blocked_reason and detail_cap > 0:
                 enriched = 0
-                for post in postings:
+                for post in self.prioritize_for_enrichment(postings):
                     if enriched >= detail_cap:
                         break
-                    if len(post.description) >= 300 or not self.should_enrich(post):
+                    if len(post.description) >= 300:
                         continue
                     await polite_delay(1.4, 2.4)
                     try:
@@ -127,6 +128,31 @@ class LinkedInConnector(BaseConnector):
             report=report,
             clean_sweep=(any_success and blocked_reason is None),
         )
+
+    async def enrich_single(self, url: str, source_job_id: str) -> dict[str, Any]:
+        """Fetch full JD details for a single LinkedIn guest posting."""
+        target_url = f"{LINKEDIN_GUEST_DETAIL}/{source_job_id}" if source_job_id else url
+        if not target_url:
+            return {"status": "error", "message": "Missing LinkedIn job ID or URL."}
+        owns_client = self._external_client is None
+        client = self._external_client or self._build_client()
+        try:
+            try:
+                resp = await client.get(target_url)
+            except httpx.HTTPError as exc:
+                return {"status": "error", "message": f"LinkedIn request error ({exc.__class__.__name__})"}
+            gate = looks_like_anti_bot_or_gate(resp.status_code, resp.text)
+            if gate:
+                return {"status": gate, "message": f"LinkedIn returned {resp.status_code} ({gate})."}
+            if resp.status_code >= 400:
+                return {"status": "error", "message": f"LinkedIn returned HTTP {resp.status_code}."}
+            desc = self.parse_detail_html(resp.text)
+            if not desc:
+                return {"status": "empty", "message": "No full description found on LinkedIn guest page."}
+            return {"status": "ok", "description": desc}
+        finally:
+            if owns_client:
+                await client.aclose()
 
     def _batch_queries(self) -> list[tuple[str, str]]:
         """Group queries into <=2 boolean OR searches to stay well below LinkedIn rate limits."""

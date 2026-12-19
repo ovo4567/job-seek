@@ -14,7 +14,9 @@ from typing import Any
 import httpx
 
 from jobseek.config import ProfileConfig
+from jobseek.matcher import JobMatcher
 from jobseek.models import RawJobPosting, SourceFetchReport
+from jobseek.normalize import normalize_company
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -107,6 +109,7 @@ class BaseConnector(ABC):
         self.profile = profile
         self._external_client = client
         self.known_enriched_ids: set[str] = known_enriched_ids or set()
+        self._matcher = JobMatcher(profile)
 
     def _build_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -119,24 +122,46 @@ class BaseConnector(ABC):
         """Skip detail fetches for already-enriched, stale, or clearly senior/noise cards."""
         if post.source_job_id in self.known_enriched_ids:
             return False
-        title_lower = post.title.lower()
-        if self.profile.filters.hide_noise_roles and any(
-            kw.strip().lower() in title_lower
-            for kw in self.profile.filters.noise_title_keywords
-            if kw.strip()
-        ):
-            return False
-        if self.profile.filters.hide_senior_roles and any(
-            re.search(rf"(?<![a-z0-9]){re.escape(kw.strip().lower())}(?![a-z0-9])", title_lower)
-            for kw in self.profile.filters.senior_title_keywords
-            if kw.strip()
-        ):
+        is_agency, agency_reason = self._matcher.detect_agency(post.company, post.description)
+        is_noise, _ = self._matcher._check_noise(
+            title_lower=(post.title or "").lower(),
+            location_lower=(post.location or "").lower(),
+            norm_comp=normalize_company(post.company),
+            min_yoe=None,
+            muted_companies=set(),
+            is_agency=is_agency,
+            agency_reason=agency_reason,
+        )
+        if is_noise:
             return False
         if post.posted_at is not None and self.profile.filters.hide_stale_posts:
             now = datetime.now(UTC)
             if (now.date() - post.posted_at.date()).days > self.profile.search.max_age_days:
                 return False
         return True
+
+    def prioritize_for_enrichment(self, postings: list[RawJobPosting]) -> list[RawJobPosting]:
+        """Filter to enrichable postings and sort highest-priority candidates first."""
+        now = datetime.now(UTC)
+        eligible = [p for p in postings if self.should_enrich(p)]
+        return sorted(
+            eligible,
+            key=lambda p: self._matcher.quick_enrichment_priority(
+                title=p.title,
+                company=p.company,
+                description=p.description,
+                posted_at=p.posted_at,
+                now=now,
+            ),
+            reverse=True,
+        )
+
+    async def enrich_single(self, url: str, source_job_id: str) -> dict[str, Any]:
+        """Fetch and parse full JD details for a single job listing."""
+        return {
+            "status": "unsupported",
+            "message": f"{self.source_name} does not support single-job enrichment.",
+        }
 
     @abstractmethod
     async def fetch(self) -> FetchOutcome:

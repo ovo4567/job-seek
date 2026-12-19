@@ -56,6 +56,16 @@ _CT_CATEGORY_TARGETS: list[tuple[tuple[str, ...], str, str]] = [
         f"{CTGOODJOBS_BASE}/jobs/jobs-in-banking-finance/quantitative-analytics",
         "Analyst",
     ),
+    (
+        ("management trainee", "trainee"),
+        f"{CTGOODJOBS_BASE}/jobs/management-trainee-jobs",
+        "Graduate / MT",
+    ),
+    (
+        ("graduate trainee", "graduate", "fresh graduate"),
+        f"{CTGOODJOBS_BASE}/jobs/graduate-trainee-jobs",
+        "Graduate / MT",
+    ),
 ]
 
 
@@ -118,10 +128,10 @@ class CTgoodjobsConnector(BaseConnector):
 
             if any_success and not blocked_reason and self.profile.search.fetch_details_limit > 0:
                 enriched = 0
-                for post in postings:
+                for post in self.prioritize_for_enrichment(postings):
                     if enriched >= self.profile.search.fetch_details_limit:
                         break
-                    if len(post.description) >= 350 or not self.should_enrich(post):
+                    if len(post.description) >= 350:
                         continue
                     await polite_delay(0.35, 0.7)
                     try:
@@ -161,6 +171,30 @@ class CTgoodjobsConnector(BaseConnector):
             report=report,
             clean_sweep=(any_success and blocked_reason is None),
         )
+
+    async def enrich_single(self, url: str, source_job_id: str) -> dict[str, Any]:
+        """Fetch full JD details for a single CTgoodjobs posting."""
+        if not url:
+            return {"status": "error", "message": "Missing CTgoodjobs URL."}
+        owns_client = self._external_client is None
+        client = self._external_client or self._build_client()
+        try:
+            try:
+                resp = await client.get(url)
+            except httpx.HTTPError as exc:
+                return {"status": "error", "message": f"CTgoodjobs request error ({exc.__class__.__name__})"}
+            gate = looks_like_anti_bot_or_gate(resp.status_code, resp.text)
+            if gate:
+                return {"status": gate, "message": f"CTgoodjobs returned {resp.status_code} ({gate})."}
+            if resp.status_code >= 400:
+                return {"status": "error", "message": f"CTgoodjobs returned HTTP {resp.status_code}."}
+            detail = self.parse_detail_html(resp.text)
+            if not detail.get("description") and not detail.get("salary_text"):
+                return {"status": "empty", "message": "No full description found on CTgoodjobs page."}
+            return {"status": "ok", **detail}
+        finally:
+            if owns_client:
+                await client.aclose()
 
     def build_category_targets(self) -> list[tuple[str, str]]:
         """Map configured search queries to CTgoodjobs' verified category URLs."""

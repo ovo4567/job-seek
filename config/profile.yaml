@@ -8,6 +8,7 @@ candidate:
     - "AI / ML"
     - "Consultant"
     - "Analyst"
+    - "Graduate / MT"
   resume_highlights:
     - "DBS Bank Data Science Intern: LLM-powered KYC onboarding workflow in Dify + Python validation + governance testing"
     - "QBE Claims Data Analytics Intern: SQL/Python ETL pipelines, Tableau dashboards, $200K leakage found, LLM competitor-intelligence agent"
@@ -21,7 +22,8 @@ search:
     - "jobsdb"
     - "linkedin"
     - "ctgoodjobs"
-    - "google_jobs"
+    - "ats_watchlist"
+    - "big4"
   queries:
     - query: "data analyst"
       track: "Analyst"
@@ -37,8 +39,47 @@ search:
       track: "Analyst"
     - query: "genai llm"
       track: "AI / ML"
+    - query: "graduate trainee"
+      track: "Graduate / MT"
+    - query: "management trainee"
+      track: "Graduate / MT"
+    - query: "graduate program technology data"
+      track: "Graduate / MT"
+    - query: "fresh graduate data ai"
+      track: "Graduate / MT"
+  ats_watchlist:
+    - name: "Airwallex"
+      platform: "greenhouse"
+      slug: "airwallex"
+    - name: "Stripe"
+      platform: "greenhouse"
+      slug: "stripe"
+    - name: "Databricks"
+      platform: "greenhouse"
+      slug: "databricks"
+    - name: "Cloudflare"
+      platform: "greenhouse"
+      slug: "cloudflare"
+    - name: "Jane Street"
+      platform: "greenhouse"
+      slug: "janestreet"
+    - name: "Point72"
+      platform: "greenhouse"
+      slug: "point72"
+    - name: "IMC Trading"
+      platform: "greenhouse"
+      slug: "imc"
+    - name: "Circle"
+      platform: "greenhouse"
+      slug: "circle"
+    - name: "OKX"
+      platform: "greenhouse"
+      slug: "okx"
+    - name: "Binance"
+      platform: "lever"
+      slug: "binance"
   max_results_per_query: 25
-  fetch_details_limit: 15
+  fetch_details_limit: 30
 
 filters:
   hide_senior_roles: true
@@ -102,8 +143,30 @@ filters:
     - "nurse"
     - "teacher"
     - "tutor"
+    - "intern"
     - "internship"
     - "summer intern"
+    - "quantity survey"
+    - "quantity surveying"
+    - "surveyor"
+    - "civil engineer"
+    - "structural engineer"
+    - "building services"
+    - "mechanical engineer"
+    - "electrical engineer"
+    - "hotel"
+    - "hospitality"
+    - "restaurant"
+    - "f&b"
+    - "food and beverage"
+    - "barista"
+    - "chef"
+    - "merchandising"
+    - "merchandiser"
+    - "garment"
+    - "property management"
+    - "estate management"
+    - "financial advisor"
   require_hk_or_remote: true
 
 skills:
@@ -176,3 +239,93 @@ skills:
     - "cantonese"
     - "mandarin"
     - "english"
+
+outreach:
+  alumni_schools:
+    - "The University of Hong Kong"
+  past_employers:
+    - "DBS Bank"
+    - "QBE"
+    - "HK Express"
+  role_keywords:
+    - "Data"
+    - "AI"
+    - "Analytics"
+    - "Recruiter"
+
+cv_variants:
+  - track: "AI / ML"
+    slug: "ai_ml"
+    label: "AI / LLM Engineering CV"
+    pdf_subject: "AI Engineering, LLM Workflows, RAG, and MLOps"
+    profile_summary: >-
+      HKU Decision Analytics graduate and Data Science Intern at DBS Bank, specialising in production LLM workflows, agentic systems, and MLOps. Built an enterprise Dify KYC onboarding workflow with deterministic Python validation and governance testing at DBS Bank, alongside multimodal ReAct agents and end-to-end ML pipelines.
+    skill_order:
+      - "AI and LLM Engineering"
+      - "Machine Learning and MLOps"
+      - "Data and Statistics"
+      - "Data Engineering and BI"
+      - "Tools"
+      - "Languages"
+    project_order:
+      - "GAIA Solver"
+      - "Motor Review"
+      - "IEEE-CIS Fraud Detection"
+      - "30-Day Hospital Readmission"
+
+  - track: "Data"
+    slug: "data"
+    label: "Data Science & MLOps CV"
+    pdf_subject: "Data Science, Statistical Modelling, and MLOps"
+    profile_summary: >-
+      HKU Decision Analytics graduate and Data Science Intern at DBS Bank, focused on statistical modelling, LightGBM/MLOps pipelines, and SQL/Python data engineering. Delivered \$200K claims leakage discovery at QBE, production LLM validation at DBS Bank, and bias-corrected survival inference in longitudinal clinical research.
+    skill_order:
+      - "Machine Learning and MLOps"
+      - "Data and Statistics"
+      - "AI and LLM Engineering"
+      - "Data Engineering and BI"
+      - "Tools"
+      - "Languages"
+    project_order:
+      - "IEEE-CIS Fraud Detection"
+      - "30-Day Hospital Readmission"
+      - "Motor Review"
+      - "GAIA Solver"
+
+  - track: "Analyst"
+    slug: "analyst"
+    label: "Data & BI Analytics CV"
+    pdf_subject: "Data Analytics, Business Intelligence, and Decision Analytics"
+    profile_summary: >-
+      HKU Decision Analytics graduate with hands-on analytics delivery across DBS Bank, QBE (Asia Pacific), and HK Express. Experienced in SQL and Python ETL pipelines, Tableau/Power BI executive dashboards (\$200K leakage identified at QBE), APAC KPI standardisation, and applied LLM automation.
+    skill_order:
+      - "Data Engineering and BI"
+      - "Data and Statistics"
+      - "Machine Learning and MLOps"
+      - "AI and LLM Engineering"
+      - "Tools"
+      - "Languages"
+    project_order:
+      - "IEEE-CIS Fraud Detection"
+      - "Motor Review"
+      - "30-Day Hospital Readmission"
+      - "GAIA Solver"
+
+  - track: "Consultant"
+    slug: "consultant"
+    label: "Analytics & Digital Transformation CV"
+    pdf_subject: "Analytics Consulting, Digital Transformation, and Applied AI Delivery"
+    profile_summary: >-
+      HKU Decision Analytics graduate delivering data, automation, and AI transformation across banking (DBS Bank), insurance (QBE), and aviation (HK Express). Experienced in stakeholder requirements workshops, bank governance testing, ROI-scored UiPath RPA (300+ hours saved), and end-to-end BI/LLM delivery.
+    skill_order:
+      - "Data Engineering and BI"
+      - "AI and LLM Engineering"
+      - "Tools"
+      - "Data and Statistics"
+      - "Machine Learning and MLOps"
+      - "Languages"
+    project_order:
+      - "IEEE-CIS Fraud Detection"
+      - "GAIA Solver"
+      - "Motor Review"
+      - "30-Day Hospital Readmission"

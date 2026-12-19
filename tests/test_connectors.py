@@ -2,25 +2,36 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 
 import httpx
+import pytest
 
-from jobseek.config import AppSettings, ProfileConfig, SearchQueryConfig
+from jobseek.config import (
+    ATSWatchlistEntry,
+    ProfileConfig,
+    SearchQueryConfig,
+    default_project_root,
+    load_profile,
+)
+from jobseek.connectors.ats_watchlist import ATSWatchlistConnector
 from jobseek.connectors.base import looks_like_anti_bot_or_gate
+from jobseek.connectors.big4 import Big4Connector
 from jobseek.connectors.browser_ingest import (
     BrowserCapturedJob,
     BrowserIngestPayload,
+    build_big4_quick_launch_links,
     build_bookmarklet_code,
+    build_google_jobs_quick_launch_links,
     normalize_browser_payload,
 )
 from jobseek.connectors.ctgoodjobs import CTgoodjobsConnector
 from jobseek.connectors.email_parser import parse_eml_bytes
-from jobseek.connectors.google_jobs import GoogleJobsConnector
 from jobseek.connectors.jobsdb import JobsDBConnector
 from jobseek.connectors.linkedin import LinkedInConnector
+from jobseek.models import RawJobPosting
 
 
 def test_jobsdb_seek_redux_and_dom_parsing() -> None:
@@ -207,7 +218,7 @@ def test_eml_alert_parser_and_browser_capture() -> None:
     assert "htl;jobs" in bm
 
 
-def test_google_jobs_connector_api_html_email_and_bookmarklet() -> None:
+def test_google_jobs_quick_links_browser_capture_and_email() -> None:
     profile = ProfileConfig()
     profile.search.queries = [
         SearchQueryConfig(query="data analyst", track="Analyst"),
@@ -218,105 +229,11 @@ def test_google_jobs_connector_api_html_email_and_bookmarklet() -> None:
         SearchQueryConfig(query="analytics consultant", track="Consultant"),
     ]
 
-    # Unconfigured without API key returns clean unconfigured status without network call
-    unconfigured = GoogleJobsConnector(
-        profile,
-        settings=AppSettings(serpapi_api_key="", searchapi_api_key=""),
-    )
-    unconf_outcome = asyncio.run(unconfigured.fetch())
-    assert unconf_outcome.postings == []
-    assert unconf_outcome.report.status == "unconfigured"
-    assert unconf_outcome.clean_sweep is False
-
-    # Track grouping keeps API calls <= 4
-    grouped = unconfigured._select_queries()
-    assert len(grouped) == 4
-
     # Quick launch browser URLs
-    quick_links = GoogleJobsConnector.build_quick_launch_links(profile)
+    quick_links = build_google_jobs_quick_launch_links(profile)
     assert len(quick_links) == 6
     assert "ibp=htl;jobs" in quick_links[0]["url"]
     assert "gl=hk" in quick_links[0]["url"]
-
-    # SerpAPI / SearchAPI payload parsing (prefers direct company portal link)
-    sample_api_payload = {
-        "jobs_results": [
-            {
-                "job_id": "RmU5q8_4OAUvddQhAAAAAA==",
-                "title": "Associate AI Engineer",
-                "company_name": "HSBC Hong Kong",
-                "location": "Hong Kong",
-                "via": "via LinkedIn",
-                "description": "Build RAG and FastAPI pipelines in Python.",
-                "detected_extensions": {
-                    "posted_at": "18 hours ago",
-                    "schedule_type": "Full-time",
-                    "salary": "HK$35,000 a month",
-                    "work_from_home": True,
-                },
-                "apply_options": [
-                    {"title": "LinkedIn", "link": "https://www.linkedin.com/jobs/view/4123456789"},
-                    {"title": "HSBC Careers", "link": "https://mycareer.hsbc.com/en_GB/external/PipelineDetail/12345"},
-                ],
-            },
-            {
-                "job_id": "x" * 120,
-                "title": "Junior Data Scientist",
-                "company_name": "Cathay Pacific",
-                "location": "Hong Kong",
-                "job_highlights": [
-                    {"title": "Qualifications", "items": ["Python and SQL", "1-3 years experience"]}
-                ],
-                "extensions": ["2 days ago", "Full-time", "Hybrid"],
-                "share_link": "https://www.google.com/search?q=cathay&ibp=htl;jobs#htidocid=abc",
-            },
-        ]
-    }
-    parsed = GoogleJobsConnector.parse_api_response(sample_api_payload, query_track_hint="AI / ML")
-    assert len(parsed) == 2
-    assert parsed[0].source == "google_jobs"
-    assert parsed[0].source_job_id == "RmU5q8_4OAUvddQhAAAAAA=="
-    assert parsed[0].url == "https://mycareer.hsbc.com/en_GB/external/PipelineDetail/12345"
-    assert parsed[0].work_mode == "Remote"
-    assert parsed[0].salary_text == "HK$35,000 a month"
-    assert parsed[0].employment_type == "Full-time"
-    assert parsed[1].source_job_id.startswith("gj_")
-    assert parsed[1].work_mode == "Hybrid"
-    assert "Python and SQL" in parsed[1].description
-
-    # Mocked async live fetch via SerpAPI transport
-    async def _run_mock_fetch() -> object:
-        def handler(request: httpx.Request) -> httpx.Response:
-            assert request.url.host == "serpapi.com"
-            assert request.url.params["engine"] == "google_jobs"
-            assert request.url.params["gl"] == "hk"
-            return httpx.Response(200, json=sample_api_payload)
-
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as client:
-            conn = GoogleJobsConnector(
-                profile,
-                client=client,
-                settings=AppSettings(serpapi_api_key="test-key-secret"),
-            )
-            return await conn.fetch()
-
-    outcome = asyncio.run(_run_mock_fetch())
-    assert outcome.report.status == "ok"
-    assert outcome.clean_sweep is True
-    assert len(outcome.postings) == 2
-
-    # JSON-LD HTML fallback
-    ld_html = """
-    <html><script type="application/ld+json">
-    {"@type": "JobPosting", "title": "Analytics Consultant", "hiringOrganization": {"name": "PwC HK"},
-     "url": "https://pwc.example.com/jobs/1", "datePosted": "2026-12-06", "description": "<p>SQL & Tableau</p>"}
-    </script></html>
-    """
-    ld_parsed = GoogleJobsConnector.parse_search_html(ld_html, query_track_hint="Consultant")
-    assert len(ld_parsed) == 1
-    assert ld_parsed[0].source == "google_jobs"
-    assert ld_parsed[0].company == "PwC HK"
 
     # Google Jobs browser capture normalization
     g_payload = BrowserIngestPayload(
@@ -366,3 +283,303 @@ def test_google_jobs_connector_api_html_email_and_bookmarklet() -> None:
     assert g_email_jobs[0].source == "google_jobs"
     assert g_email_jobs[0].source_job_id == "AlertJob12345"
     assert g_email_jobs[0].company == "HKEX"
+
+
+def test_connector_should_enrich_and_prioritize_order() -> None:
+    profile = load_profile(default_project_root() / "config" / "profile.yaml")
+    conn = JobsDBConnector(profile)
+    now = datetime.now(UTC)
+
+    p_intern = RawJobPosting(
+        source="jobsdb",
+        source_job_id="1",
+        url="https://hk.jobsdb.com/job/1",
+        title="Backend Engineer Intern",
+        company="Startup Co",
+        posted_at=now - timedelta(hours=2),
+    )
+    p_intl = RawJobPosting(
+        source="jobsdb",
+        source_job_id="2",
+        url="https://hk.jobsdb.com/job/2",
+        title="International Data Analyst",
+        company="HK Express",
+        posted_at=now - timedelta(days=3),
+    )
+    p_flex_sen = RawJobPosting(
+        source="jobsdb",
+        source_job_id="3",
+        url="https://hk.jobsdb.com/job/3",
+        title="(Senior) Data Analyst",
+        company="Bank of China (Hong Kong)",
+        posted_at=now - timedelta(days=2),
+    )
+    p_high_direct = RawJobPosting(
+        source="jobsdb",
+        source_job_id="4",
+        url="https://hk.jobsdb.com/job/4",
+        title="AI / LLM Engineer (Python, RAG)",
+        company="ZA Bank",
+        description="FastAPI, Dify, Docker",
+        posted_at=now - timedelta(hours=2),
+    )
+    p_agency_generic = RawJobPosting(
+        source="jobsdb",
+        source_job_id="5",
+        url="https://hk.jobsdb.com/job/5",
+        title="IT Coordinator",
+        company="Michael Page",
+        posted_at=now - timedelta(days=4),
+    )
+
+    assert not conn.should_enrich(p_intern)
+    assert conn.should_enrich(p_intl)
+    assert conn.should_enrich(p_flex_sen)
+
+    prioritized = conn.prioritize_for_enrichment(
+        [p_intern, p_agency_generic, p_intl, p_high_direct]
+    )
+    assert [p.source_job_id for p in prioritized] == ["4", "2", "5"]
+
+
+@pytest.mark.asyncio
+async def test_ats_watchlist_parses_greenhouse_lever_ashby_and_filters_hk() -> None:
+    gh_payload = {
+        "jobs": [
+            {
+                "id": 101,
+                "title": "Applied AI Engineer",
+                "absolute_url": "https://boards.greenhouse.io/airwallex/jobs/101",
+                "location": {"name": "Hong Kong"},
+                "updated_at": "2026-12-16T09:00:00Z",
+                "departments": [{"name": "AI Platform"}],
+                "content": "&lt;p&gt;Build &lt;strong&gt;LLM&lt;/strong&gt; pipelines in Python.&lt;/p&gt;",
+            },
+            {
+                "id": 102,
+                "title": "Data Scientist",
+                "absolute_url": "https://boards.greenhouse.io/airwallex/jobs/102",
+                "location": {"name": "Singapore"},
+                "updated_at": "2026-12-16T09:00:00Z",
+                "content": "&lt;p&gt;Python &amp; SQL&lt;/p&gt;",
+            },
+            {
+                "id": 103,
+                "title": "Office Receptionist",
+                "absolute_url": "https://boards.greenhouse.io/airwallex/jobs/103",
+                "location": {"name": "Hong Kong"},
+                "updated_at": "2026-12-16T09:00:00Z",
+                "content": "&lt;p&gt;Front desk duties&lt;/p&gt;",
+            },
+        ]
+    }
+    lever_payload = [
+        {
+            "id": "lev-201",
+            "text": "Quantitative Data Analyst",
+            "hostedUrl": "https://jobs.lever.co/binance/lev-201",
+            "categories": {"location": "Hong Kong", "team": "Risk", "commitment": "Full-time"},
+            "workplaceType": "hybrid",
+            "createdAt": 1797400000000,
+            "descriptionPlain": "SQL and Python risk analytics.",
+            "lists": [{"text": "Requirements", "content": "<li>Tableau</li><li>LightGBM</li>"}],
+        }
+    ]
+    ashby_payload = {
+        "jobs": [
+            {
+                "id": "ash-301",
+                "title": "Analytics Engineer",
+                "jobUrl": "https://jobs.ashbyhq.com/cohere/ash-301",
+                "location": "Remote - APAC",
+                "secondaryLocations": [{"location": "Hong Kong"}],
+                "isRemote": True,
+                "publishedAt": "2026-12-16T10:00:00Z",
+                "descriptionPlain": "dbt, SQL, Python pipelines.",
+            }
+        ]
+    }
+
+    gh_posts = ATSWatchlistConnector.parse_greenhouse_json(gh_payload, "Airwallex", "airwallex")
+    assert len(gh_posts) == 3
+    assert "Build LLM pipelines in Python." in gh_posts[0].description
+
+    lev_posts = ATSWatchlistConnector.parse_lever_json(lever_payload, "Binance", "binance")
+    assert len(lev_posts) == 1
+    assert lev_posts[0].work_mode == "Hybrid"
+    assert "Tableau" in lev_posts[0].description
+
+    ash_posts = ATSWatchlistConnector.parse_ashby_json(ashby_payload, "Cohere", "cohere")
+    assert len(ash_posts) == 1
+    assert "Hong Kong" in ash_posts[0].location
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "airwallex" in url:
+            return httpx.Response(200, json=gh_payload)
+        if "binance" in url:
+            return httpx.Response(200, json=lever_payload)
+        if "cohere" in url:
+            return httpx.Response(200, json=ashby_payload)
+        return httpx.Response(404, json={"error": "not found"})
+
+    profile = ProfileConfig()
+    profile.search.ats_watchlist = [
+        ATSWatchlistEntry(name="Airwallex", platform="greenhouse", slug="airwallex"),
+        ATSWatchlistEntry(name="Binance", platform="lever", slug="binance"),
+        ATSWatchlistEntry(name="Cohere", platform="ashby", slug="cohere"),
+        ATSWatchlistEntry(name="MissingCo", platform="greenhouse", slug="missingco"),
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        connector = ATSWatchlistConnector(profile, client=client)
+        outcome = await connector.fetch()
+
+    assert outcome.report.status == "partial"
+    assert outcome.clean_sweep is False
+    assert {p.source_job_id for p in outcome.postings} == {
+        "greenhouse:airwallex:101",
+        "lever:binance:lev-201",
+        "ashby:cohere:ash-301",
+    }
+
+    # Workday JSON parsing
+    wd_payload = {
+        "total": 1,
+        "jobPostings": [
+            {
+                "title": "Data and AI Engineer",
+                "externalPath": "/job/Hong-Kong/Data-and-AI-Engineer_12345WD",
+                "locationsText": "Hong Kong",
+                "postedOn": "Posted 2 Days Ago",
+                "timeType": "Full time",
+                "bulletFields": ["12345WD"],
+            }
+        ],
+    }
+    wd_posts = ATSWatchlistConnector.parse_workday_json(
+        wd_payload,
+        "PwC",
+        "pwc.wd3.myworkdayjobs.com/pwc/Global_Experienced_Careers",
+    )
+    assert len(wd_posts) == 1
+    assert wd_posts[0].source_job_id == "workday:pwc.wd3.myworkdayjobs.com/pwc/Global_Experienced_Careers:12345WD"
+    assert wd_posts[0].url == "https://pwc.wd3.myworkdayjobs.com/Global_Experienced_Careers/job/Hong-Kong/Data-and-AI-Engineer_12345WD"
+
+
+@pytest.mark.asyncio
+async def test_big4_connector_deloitte_ey_and_bookmarklet() -> None:
+    deloitte_list = {
+        "data": {
+            "pageForm": {
+                "totalPage": 1,
+                "pageData": [
+                    {
+                        "postId": "del123",
+                        "postName": "Consultant/ Senior Consultant / Manager (Data Business Analyst) - Hong Kong",
+                        "workPlaceStr": "香港",
+                        "publishDate": "2026-12-17 10:00:00",
+                        "postTypeName": "Consulting",
+                    },
+                    {
+                        "postId": "del999",
+                        "postName": "Data Engineer",
+                        "workPlaceStr": "上海",
+                        "publishDate": "2026-12-17 10:00:00",
+                    },
+                ],
+            }
+        }
+    }
+    deloitte_detail = {
+        "data": {
+            "workContent": "<p>Build <strong>Python</strong> and SQL analytics pipelines.</p>"
+        }
+    }
+    ey_search_html = """
+    <table>
+      <tr class="data-row">
+        <td><a class="jobTitle-link" href="/ey/job/Hong-Kong-FSO-Risk-Consulting-Data-Analytics/698759901/">FSO - Risk Consulting - Data Analytics - Hong Kong</a></td>
+        <td><span class="jobLocation">Hong Kong, Hong Kong, CN</span></td>
+        <td><span class="jobDate"></span></td>
+      </tr>
+      <tr class="data-row">
+        <td><a class="jobTitle-link" href="/ey/job/Macau-Audit-Staff/698759999/">Assurance - Audit - Staff - Macau</a></td>
+        <td><span class="jobLocation">Macau, Macau, MO</span></td>
+        <td><span class="jobDate"></span></td>
+      </tr>
+    </table>
+    """
+    ey_detail_html = """
+    <html>
+      <head><meta itemprop="datePosted" content="Tue Dec 08 02:00:00 UTC 2026" /></head>
+      <body><span class="jobdescription"><p>Python, SQL, GenAI, RAG risk consulting.</p></span></body>
+    </html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "listPositionDetail" in url:
+            return httpx.Response(200, json=deloitte_detail)
+        if "listPosition" in url:
+            return httpx.Response(200, json=deloitte_list)
+        if "/ey/search/" in url:
+            return httpx.Response(200, text=ey_search_html)
+        if "/ey/job/" in url:
+            return httpx.Response(200, text=ey_detail_html)
+        return httpx.Response(404)
+
+    profile = load_profile(default_project_root() / "config" / "profile.yaml")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        conn = Big4Connector(profile, client=client)
+        outcome = await conn.fetch()
+        assert outcome.report.status == "ok"
+        assert outcome.clean_sweep is True
+        assert {p.source_job_id for p in outcome.postings} == {"deloitte:del123", "ey:698759901"}
+        del_post = next(p for p in outcome.postings if p.source_job_id == "deloitte:del123")
+        assert "Python and SQL analytics pipelines" in del_post.description
+        ey_post = next(p for p in outcome.postings if p.source_job_id == "ey:698759901")
+        assert ey_post.posted_at is not None and ey_post.posted_at.day == 8
+
+        single = await conn.enrich_single(del_post.url, "deloitte:del123")
+        assert single["status"] == "ok"
+
+    # Big 4 bookmarklet normalization & quick launch
+    links = build_big4_quick_launch_links()
+    assert len(links) == 4
+    b_payload = BrowserIngestPayload(
+        page_url="https://app.mokahr.com/social-recruitment/kpmg/74216#/jobs",
+        jobs=[
+            BrowserCapturedJob(
+                url="https://app.mokahr.com/social-recruitment/kpmg/74216#/jobs/98765",
+                title="Data & AI Consultant",
+                company="",
+                posted_label="1 day ago",
+            ),
+            BrowserCapturedJob(
+                url="https://ehjobs.deloitte.com.cn/SU649e304a6a9f0ef690533e9a/pb/posDetail.html?postId=del123&postType=2",
+                title="Analytics Consultant",
+                company="",
+            ),
+        ],
+    )
+    b_norm = normalize_browser_payload(b_payload)
+    assert b_norm[0].source == "big4"
+    assert b_norm[0].company == "KPMG"
+    assert b_norm[0].source_job_id == "kpmg:98765"
+    assert b_norm[1].source == "big4"
+    assert b_norm[1].company == "Deloitte"
+    assert b_norm[1].source_job_id == "deloitte:del123"
+
+
+def test_gt_mt_connector_targets_and_relevance() -> None:
+    profile = load_profile(default_project_root() / "config" / "profile.yaml")
+    ct = CTgoodjobsConnector(profile)
+    targets = [url for url, _ in ct.build_category_targets()]
+    assert any("management-trainee-jobs" in u for u in targets)
+    assert any("graduate-trainee-jobs" in u for u in targets)
+
+    assert ATSWatchlistConnector._matches_role_relevance(
+        "Graduate Trainee - Technology",
+        "",
+        profile,
+    )

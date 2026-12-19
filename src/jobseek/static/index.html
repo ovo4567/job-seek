@@ -20,11 +20,17 @@
         </div>
 
         <div class="topbar-actions">
-          <button id="btn-fetch" class="btn btn-primary" title="Fetch latest jobs from JobsDB, LinkedIn, CTgoodjobs & Google Jobs">
+          <button id="btn-fetch" class="btn btn-primary" title="Fetch latest jobs from JobsDB, LinkedIn & CTgoodjobs">
             Fetch Latest
+          </button>
+          <button id="btn-enrich-missing" class="btn btn-secondary" title="Fetch full descriptions for top snippet-only roles">
+            Enrich Snippets
           </button>
           <button id="btn-open-import" class="btn btn-secondary">
             Import / Bookmarklet
+          </button>
+          <button id="btn-candidate" class="btn btn-secondary" title="Edit candidate.md profile & resume path">
+            Candidate Profile
           </button>
           <button id="btn-demo-action" class="btn btn-ghost">
             Demo Diff
@@ -61,6 +67,9 @@
           <button class="tab-btn" data-tab="filtered">
             Filtered / Old <span class="tab-count" id="count-filtered">0</span>
           </button>
+          <button class="tab-btn" data-tab="closed">
+            Closed <span class="tab-count" id="count-closed">0</span>
+          </button>
         </div>
 
         <div class="tabs-right">
@@ -78,6 +87,7 @@
           <button class="pill" data-track="AI / ML">AI / ML</button>
           <button class="pill" data-track="Consultant">Consultant</button>
           <button class="pill" data-track="Analyst">Analyst</button>
+          <button class="pill" data-track="Graduate / MT">Graduate / MT</button>
         </div>
 
         <div class="filter-controls">
@@ -87,6 +97,14 @@
             <option value="linkedin">LinkedIn</option>
             <option value="ctgoodjobs">CTgoodjobs</option>
             <option value="google_jobs">Google Jobs</option>
+            <option value="ats_watchlist">Direct ATS</option>
+            <option value="big4">Big 4 Official</option>
+          </select>
+
+          <select id="filter-employer" aria-label="Filter by employer type">
+            <option value="all">All Employers</option>
+            <option value="direct">Direct Only</option>
+            <option value="agency">Agency Only</option>
           </select>
 
           <select id="filter-age" aria-label="Max post age">
@@ -136,8 +154,8 @@
           <div class="empty-detail">
             <h2>Select a job to inspect its diff & CV fit</h2>
             <p>
-              Use <strong>Fetch Latest</strong> to check JobsDB, LinkedIn, CTgoodjobs, and Google Jobs,
-              upload alert emails via <strong>Import / Bookmarklet</strong>, or click
+              Use <strong>Fetch Latest</strong> to check JobsDB, LinkedIn, and CTgoodjobs,
+              capture Google Jobs or upload alert emails via <strong>Import / Bookmarklet</strong>, or click
               <strong>Demo Diff</strong> to explore a sample 2-day HK diff snapshot.
             </p>
           </div>
@@ -171,9 +189,12 @@
               <button id="btn-copy-bookmarklet" class="btn btn-secondary btn-sm">Copy Bookmarklet Code</button>
             </div>
             <div class="quick-links-box">
-              <div id="google-jobs-status-box" class="info-banner">Checking Google Jobs API config…</div>
               <div class="field-label">Quick-Launch Google Jobs (Hong Kong) — open a tab, then click the bookmarklet</div>
               <div id="google-jobs-quick-links" class="quick-links-row"></div>
+            </div>
+            <div class="quick-links-box">
+              <div class="field-label">Official Big 4 HK Portals — Deloitte &amp; EY also auto-fetch live; KPMG &amp; PwC capture via bookmarklet</div>
+              <div id="big4-quick-links" class="quick-links-row"></div>
             </div>
             <label class="field-label" for="paste-browser-json">Clipboard Fallback (Paste captured JSON if a site's CSP blocked direct POST)</label>
             <textarea id="paste-browser-json" rows="5" placeholder='{"page_url": "...", "jobs": [...]}'></textarea>
@@ -250,6 +271,9 @@
           <label class="field-label" for="set-queries">Target Search Queries (one per line: <code>query | Track</code>)</label>
           <textarea id="set-queries" rows="6"></textarea>
 
+          <label class="field-label" for="set-ats-watchlist">Direct Company ATS Watchlist (one per line: <code>Company | greenhouse/lever/ashby | slug</code>)</label>
+          <textarea id="set-ats-watchlist" rows="5"></textarea>
+
           <div class="settings-grid">
             <div>
               <label class="field-label" for="set-senior-kw">Seniority Title Exclusions (comma-separated)</label>
@@ -268,6 +292,25 @@
 
           <div class="modal-actions">
             <button id="btn-save-settings" class="btn btn-primary">Save & Re-evaluate Jobs</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Candidate Profile (candidate.md) Modal -->
+    <div id="modal-candidate" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>Candidate Profile (candidate.md)</h3>
+          <button class="btn-close" data-close="modal-candidate">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div id="candidate-status-banner" class="info-banner">Checking candidate profile…</div>
+          <div id="candidate-file-path" class="muted" style="margin: 8px 0;"></div>
+          <label class="field-label" for="candidate-editor">YAML Frontmatter + Markdown Resume Context</label>
+          <textarea id="candidate-editor" rows="20" spellcheck="false"></textarea>
+          <div class="modal-actions">
+            <button id="btn-save-candidate" class="btn btn-primary">Save candidate.md</button>
           </div>
         </div>
       </div>

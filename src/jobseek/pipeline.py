@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any
 
 from jobseek.config import AppSettings, ProfileConfig
+from jobseek.connectors.ats_watchlist import ATSWatchlistConnector
 from jobseek.connectors.base import BaseConnector
+from jobseek.connectors.big4 import Big4Connector
 from jobseek.connectors.browser_ingest import BrowserIngestPayload, normalize_browser_payload
 from jobseek.connectors.ctgoodjobs import CTgoodjobsConnector
 from jobseek.connectors.email_parser import (
@@ -16,15 +19,24 @@ from jobseek.connectors.email_parser import (
     parse_alert_text,
     parse_eml_bytes,
 )
-from jobseek.connectors.google_jobs import GoogleJobsConnector
 from jobseek.connectors.jobsdb import JobsDBConnector
 from jobseek.connectors.linkedin import LinkedInConnector
 from jobseek.db import Database
 from jobseek.diff_engine import DiffEngine
 from jobseek.matcher import JobMatcher
 from jobseek.models import RawJobPosting, SourceFetchReport
-from jobseek.normalize import normalize_company, normalize_title, parse_posted_datetime
-from jobseek.notify import format_digest_text, send_macos_notification, send_telegram_digest
+from jobseek.normalize import (
+    HK_TZ,
+    clean_title_display,
+    compute_content_hash,
+    detect_employment_type,
+    detect_work_mode,
+    extract_yoe,
+    normalize_company,
+    normalize_title,
+    parse_posted_datetime,
+)
+from jobseek.notify import send_macos_notification
 
 
 def build_connectors(
@@ -39,24 +51,18 @@ def build_connectors(
         "jobsdb": JobsDBConnector,
         "linkedin": LinkedInConnector,
         "ctgoodjobs": CTgoodjobsConnector,
-        "google_jobs": GoogleJobsConnector,
+        "ats_watchlist": ATSWatchlistConnector,
+        "big4": Big4Connector,
     }
     connectors: dict[str, BaseConnector] = {}
     for name in wanted:
         if name not in available:
             continue
         known_ids = db.get_enriched_source_job_ids(name) if db else None
-        if name == "google_jobs":
-            connectors[name] = GoogleJobsConnector(
-                profile,
-                known_enriched_ids=known_ids,
-                settings=settings,
-            )
-        else:
-            connectors[name] = available[name](
-                profile,
-                known_enriched_ids=known_ids,
-            )
+        connectors[name] = available[name](
+            profile,
+            known_enriched_ids=known_ids,
+        )
     return connectors
 
 
@@ -96,12 +102,13 @@ class JobPipeline:
         reports: dict[str, SourceFetchReport] = {}
         clean_sweeps: dict[str, set[str]] = {}
 
-        for name, connector in connectors.items():
-            outcome = await connector.fetch()
-            reports[name] = outcome.report
-            all_postings.extend(outcome.postings)
-            if outcome.clean_sweep and outcome.postings:
-                clean_sweeps[name] = {p.source_job_id for p in outcome.postings}
+        if connectors:
+            outcomes = await asyncio.gather(*(c.fetch() for c in connectors.values()))
+            for name, outcome in zip(connectors.keys(), outcomes, strict=True):
+                reports[name] = outcome.report
+                all_postings.extend(outcome.postings)
+                if outcome.clean_sweep and outcome.postings:
+                    clean_sweeps[name] = {p.source_job_id for p in outcome.postings}
 
         reports = self.diff_engine.ingest_batch(
             all_postings,
@@ -199,37 +206,205 @@ class JobPipeline:
         )
         return self.ingest_postings(postings, trigger_type="email")
 
-    def re_evaluate_existing_jobs(self) -> int:
-        """Re-run matcher scoring, noise, and stale checks across all stored jobs."""
+    async def enrich_job(
+        self,
+        job_id: int,
+        *,
+        blocked_sources: set[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch full JD details on demand for a single stored job and re-score it."""
+        job = self.db.get_job(job_id)
+        if job is None:
+            return None
+
+        connectors = build_connectors(
+            self.profile,
+            sources=["jobsdb", "ctgoodjobs", "linkedin", "big4"],
+            settings=self.settings,
+        )
+        priority_order = {"big4": 0, "jobsdb": 1, "ctgoodjobs": 2, "linkedin": 3}
+        candidates = sorted(
+            (s for s in job.sources if s.source in connectors),
+            key=lambda s: (0 if s.is_active else 1, priority_order.get(s.source, 9)),
+        )
+        if not candidates:
+            return {
+                "status": "unsupported",
+                "message": "No live-enrichable source URL for this job.",
+                "job": job,
+            }
+
+        chosen = None
+        for cand in candidates:
+            if blocked_sources and cand.source in blocked_sources:
+                continue
+            chosen = cand
+            break
+        if chosen is None:
+            return {
+                "status": "blocked",
+                "message": "Enrichable source(s) are currently rate-limited or blocked.",
+                "job": job,
+            }
+
+        res = await connectors[chosen.source].enrich_single(chosen.url, chosen.source_job_id)
+        status = str(res.get("status") or "error")
+        if status != "ok":
+            if status in ("blocked", "rate_limited", "auth_gated") and blocked_sources is not None:
+                blocked_sources.add(chosen.source)
+            return {
+                "status": status,
+                "message": str(res.get("message") or ""),
+                "source": chosen.source,
+                "job": job,
+            }
+
+        new_desc = str(res.get("description") or "").strip()
+        new_sal = str(res.get("salary_text") or "").strip()
+        new_posted = res.get("posted_at")
+
+        effective_desc = new_desc if len(new_desc) > len(job.description_text) else job.description_text
+        effective_sal = job.salary_text or new_sal
+        posted_dt = new_posted or (parse_posted_datetime(job.posted_at) if job.posted_at else None)
+        posted_iso = posted_dt.isoformat() if posted_dt else job.posted_at
+
+        desc_improved = len(effective_desc) > len(job.description_text)
+        sal_improved = bool(new_sal and not job.salary_text)
+        if not desc_improved and not sal_improved:
+            return {
+                "status": "unchanged",
+                "message": "Fetched page did not contain a fuller description.",
+                "source": chosen.source,
+                "job": job,
+            }
+
+        min_yoe, max_yoe = extract_yoe(job.title, effective_desc)
+        work_mode = job.work_mode or detect_work_mode(f"{job.title}\n{effective_desc}")
+        emp_type = detect_employment_type(job.title, effective_desc, job.employment_type)
         now = datetime.now(UTC)
+        muted = self.db.get_muted_company_set()
+
+        eval_res = self.matcher.evaluate(
+            title=job.title,
+            company=job.company,
+            location=job.location,
+            description=effective_desc,
+            min_yoe=min_yoe if min_yoe is not None else job.min_yoe,
+            max_yoe=max_yoe if max_yoe is not None else job.max_yoe,
+            posted_at=posted_dt,
+            query_track_hint=job.primary_track,
+            muted_companies=muted,
+            now=now,
+        )
+        content_hash = compute_content_hash(
+            job.title,
+            job.company,
+            job.location,
+            effective_sal,
+            effective_desc,
+        )
+        updated = self.db.update_job_enrichment(
+            job_id,
+            description_text=effective_desc,
+            salary_text=new_sal,
+            posted_at=posted_iso,
+            min_yoe=min_yoe,
+            max_yoe=max_yoe,
+            work_mode=work_mode,
+            employment_type=emp_type,
+            content_hash=content_hash,
+            eval_res=eval_res,
+        )
+        return {
+            "status": "ok",
+            "message": f"Enriched JD via {chosen.source} ({len(effective_desc)} chars).",
+            "source": chosen.source,
+            "job": updated or job,
+        }
+
+    async def enrich_missing_jobs(self, *, limit: int = 20, min_desc_len: int = 250) -> dict[str, Any]:
+        """Backfill full descriptions for top-ranked active snippet-only jobs."""
+        job_ids = self.db.get_unenriched_active_job_ids(limit=limit, min_desc_len=min_desc_len)
+        blocked_sources: set[str] = set()
+        counts = {
+            "attempted": 0,
+            "enriched": 0,
+            "unchanged": 0,
+            "blocked": 0,
+            "errors": 0,
+        }
+        for idx, jid in enumerate(job_ids):
+            if idx > 0:
+                await asyncio.sleep(0.4)
+            counts["attempted"] += 1
+            res = await self.enrich_job(jid, blocked_sources=blocked_sources)
+            if res is None:
+                counts["errors"] += 1
+                continue
+            status = res["status"]
+            if status == "ok":
+                counts["enriched"] += 1
+            elif status == "unchanged":
+                counts["unchanged"] += 1
+            elif status in ("blocked", "rate_limited", "auth_gated"):
+                counts["blocked"] += 1
+            else:
+                counts["errors"] += 1
+        return counts
+
+    def re_evaluate_existing_jobs(self) -> int:
+        """Re-run title cleanup, YOE extraction, matcher scoring, agency, noise, and NEW aging."""
+        now = datetime.now(UTC)
+        today_hk = now.astimezone(HK_TZ).date()
         muted = self.db.get_muted_company_set()
         updated = 0
         with self.db.connect() as conn:
             rows = conn.execute("SELECT * FROM canonical_jobs").fetchall()
             for row in rows:
+                title_clean = clean_title_display(str(row["title"]))
+                desc_text = str(row["description_text"])
+                min_yoe, max_yoe = extract_yoe(title_clean, desc_text)
+                if min_yoe is None:
+                    min_yoe = row["min_yoe"]
+                if max_yoe is None:
+                    max_yoe = row["max_yoe"]
+
                 posted_dt = parse_posted_datetime(row["posted_at"], now=now) if row["posted_at"] else None
                 eval_res = self.matcher.evaluate(
-                    title=str(row["title"]),
+                    title=title_clean,
                     company=str(row["company"]),
                     location=str(row["location"]),
-                    description=str(row["description_text"]),
-                    min_yoe=row["min_yoe"],
-                    max_yoe=row["max_yoe"],
+                    description=desc_text,
+                    min_yoe=min_yoe,
+                    max_yoe=max_yoe,
                     posted_at=posted_dt,
                     query_track_hint=str(row["primary_track"]),
                     muted_companies=muted,
                     now=now,
                 )
+
+                next_diff = str(row["diff_status"])
+                if next_diff == "NEW" and not bool(row["is_demo"]):
+                    first_dt = parse_posted_datetime(str(row["first_seen_at"]), now=now)
+                    if first_dt is not None and first_dt.astimezone(HK_TZ).date() < today_hk:
+                        next_diff = "SEEN"
+
                 conn.execute(
                     """
                     UPDATE canonical_jobs
-                    SET normalized_title = ?,
+                    SET title = ?,
+                        normalized_title = ?,
                         normalized_company = ?,
+                        min_yoe = ?,
+                        max_yoe = ?,
+                        diff_status = ?,
                         primary_track = ?,
                         tracks_json = ?,
                         is_stale = ?,
                         is_noise = ?,
                         noise_reason = ?,
+                        is_agency = ?,
+                        agency_reason = ?,
                         fit_score = ?,
                         score_breakdown_json = ?,
                         matched_skills_json = ?,
@@ -237,13 +412,19 @@ class JobPipeline:
                     WHERE id = ?
                     """,
                     (
-                        normalize_title(str(row["title"])),
+                        title_clean,
+                        normalize_title(title_clean),
                         normalize_company(str(row["company"])),
+                        min_yoe,
+                        max_yoe,
+                        next_diff,
                         eval_res["primary_track"],
                         json.dumps(eval_res["tracks"]),
                         1 if eval_res["is_stale"] else 0,
                         1 if eval_res["is_noise"] else 0,
                         eval_res["noise_reason"],
+                        1 if eval_res.get("is_agency") else 0,
+                        str(eval_res.get("agency_reason") or ""),
                         eval_res["fit_score"],
                         json.dumps(eval_res["score_breakdown"].model_dump()),
                         json.dumps(eval_res["matched_skills"]),
@@ -256,12 +437,10 @@ class JobPipeline:
 
     async def _send_notifications(self, summary: dict[str, Any]) -> None:
         new_jobs = self.db.query_jobs(tab="new", sort="fit_score", limit=20)
-        digest = format_digest_text(new_jobs, updated_count=summary.get("updated", 0))
         send_macos_notification(
             "JobSeek Daily Diff",
             f"{len(new_jobs)} new matching HK jobs ({summary.get('repost', 0)} reposts caught).",
         )
-        await send_telegram_digest(self.settings, digest)
 
     @staticmethod
     def _summarize_reports(

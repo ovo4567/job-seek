@@ -181,3 +181,77 @@ def test_repost_preserves_hidden_triage_and_closes_missing_jobs(tmp_path: Path) 
     assert closed_job is not None
     assert not closed_job.is_active
     assert closed_job.diff_status == DiffStatus.CLOSED.value
+
+
+def test_new_jobs_age_out_next_day_and_saved_applied_stay_open(tmp_path: Path) -> None:
+    db, engine = _setup(tmp_path)
+    day1 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    day2 = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+    day7 = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+
+    p_saved = RawJobPosting(
+        source="jobsdb",
+        source_job_id="JDB-SAVE",
+        url="https://hk.jobsdb.com/job/9001",
+        title="AI Engineer",
+        company="ZA Bank",
+        description="Python, LLM, FastAPI.",
+        posted_at=day1,
+    )
+    p_applied = RawJobPosting(
+        source="jobsdb",
+        source_job_id="JDB-APPLY",
+        url="https://hk.jobsdb.com/job/9002",
+        title="Data Scientist",
+        company="DBS Bank",
+        description="Python, SQL, LightGBM.",
+        posted_at=day1,
+    )
+    p_unreviewed = RawJobPosting(
+        source="jobsdb",
+        source_job_id="JDB-UNREV",
+        url="https://hk.jobsdb.com/job/9003",
+        title="Data Analyst",
+        company="HK Express",
+        description="SQL and Tableau.",
+        posted_at=day1,
+    )
+    r1 = db.create_run("test", ["jobsdb"], started_at=day1.isoformat())
+    engine.ingest_batch([p_saved, p_applied, p_unreviewed], run_id=r1, now=day1)
+
+    jobs = {j.company: j for j in db.query_jobs(tab="new")}
+    db.update_job_triage(jobs["ZA Bank"].id, triage_status="saved")
+    db.update_job_triage(jobs["DBS Bank"].id, triage_status="applied")
+
+    # Day 2 run without p_unreviewed: prior-day NEW ages out to SEEN even if absent from batch
+    p_new_day2 = RawJobPosting(
+        source="jobsdb",
+        source_job_id="JDB-DAY2",
+        url="https://hk.jobsdb.com/job/9004",
+        title="ML Engineer",
+        company="Mox Bank",
+        description="PyTorch and Docker.",
+        posted_at=day2,
+    )
+    r2 = db.create_run("test", ["jobsdb"], started_at=day2.isoformat())
+    engine.ingest_batch([p_new_day2], run_id=r2, now=day2)
+
+    new_companies = {j.company for j in db.query_jobs(tab="new")}
+    assert new_companies == {"Mox Bank"}
+    unrev = db.get_job(jobs["HK Express"].id)
+    assert unrev is not None
+    assert unrev.diff_status == DiffStatus.SEEN.value
+
+    # Reconcile closed jobs 6 days later: saved & applied stay active, unreviewed closes
+    r3 = db.create_run("test", ["jobsdb"], started_at=day7.isoformat())
+    closed = engine.reconcile_closed_jobs(
+        source="jobsdb",
+        seen_source_job_ids=set(),
+        run_id=r3,
+        grace_days=3,
+        now=day7,
+    )
+    assert closed == 2  # HK Express + Mox Bank
+    assert db.get_job(jobs["ZA Bank"].id).is_active is True
+    assert db.get_job(jobs["DBS Bank"].id).is_active is True
+    assert db.get_job(jobs["HK Express"].id).is_active is False

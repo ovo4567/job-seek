@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS canonical_jobs (
     is_stale INTEGER NOT NULL DEFAULT 0,
     is_noise INTEGER NOT NULL DEFAULT 0,
     noise_reason TEXT NOT NULL DEFAULT '',
+    is_agency INTEGER NOT NULL DEFAULT 0,
+    agency_reason TEXT NOT NULL DEFAULT '',
     fit_score INTEGER NOT NULL DEFAULT 0,
     score_breakdown_json TEXT NOT NULL DEFAULT '{}',
     matched_skills_json TEXT NOT NULL DEFAULT '[]',
@@ -74,7 +76,9 @@ CREATE TABLE IF NOT EXISTS canonical_jobs (
     application_stage TEXT NOT NULL DEFAULT '',
     applied_at TEXT,
     notes TEXT NOT NULL DEFAULT '',
-    llm_summary_json TEXT NOT NULL DEFAULT '{}',
+    cv_variant_used TEXT NOT NULL DEFAULT '',
+    referral_status TEXT NOT NULL DEFAULT '',
+    referral_contact TEXT NOT NULL DEFAULT '',
     is_demo INTEGER NOT NULL DEFAULT 0
 );
 
@@ -167,9 +171,25 @@ class Database:
             conn.close()
 
     def init_schema(self) -> None:
-        """Create tables and indexes if they do not exist."""
+        """Create tables and indexes if they do not exist, and migrate missing columns."""
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._migrate_schema(conn)
+
+    @staticmethod
+    def _migrate_schema(conn: sqlite3.Connection) -> None:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(canonical_jobs)").fetchall()}
+        if "is_agency" not in cols:
+            conn.execute("ALTER TABLE canonical_jobs ADD COLUMN is_agency INTEGER NOT NULL DEFAULT 0")
+        if "agency_reason" not in cols:
+            conn.execute("ALTER TABLE canonical_jobs ADD COLUMN agency_reason TEXT NOT NULL DEFAULT ''")
+        if "cv_variant_used" not in cols:
+            conn.execute("ALTER TABLE canonical_jobs ADD COLUMN cv_variant_used TEXT NOT NULL DEFAULT ''")
+        if "referral_status" not in cols:
+            conn.execute("ALTER TABLE canonical_jobs ADD COLUMN referral_status TEXT NOT NULL DEFAULT ''")
+        if "referral_contact" not in cols:
+            conn.execute("ALTER TABLE canonical_jobs ADD COLUMN referral_contact TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_jobs_agency ON canonical_jobs(is_agency)")
 
     # ------------------------------------------------------------------
     # Fetch Runs
@@ -346,6 +366,7 @@ class Database:
         tab: str = "new",
         track: str | None = None,
         source: str | None = None,
+        employer_type: str | None = None,
         search: str | None = None,
         min_score: int | None = None,
         max_yoe: float | None = None,
@@ -393,6 +414,11 @@ class Database:
                 "EXISTS (SELECT 1 FROM job_sources js WHERE js.canonical_job_id = cj.id AND js.source = ?)"
             )
             params.append(source.lower())
+
+        if employer_type == "direct":
+            where_clauses.append("cj.is_agency = 0")
+        elif employer_type == "agency":
+            where_clauses.append("cj.is_agency = 1")
 
         if search and search.strip():
             like_term = f"%{search.strip().lower()}%"
@@ -482,6 +508,9 @@ class Database:
         application_stage: str | None = None,
         notes: str | None = None,
         is_noise: bool | None = None,
+        cv_variant_used: str | None = None,
+        referral_status: str | None = None,
+        referral_contact: str | None = None,
     ) -> CanonicalJobOut | None:
         updates: list[str] = []
         params: list[Any] = []
@@ -508,6 +537,18 @@ class Database:
             updates.append("notes = ?")
             params.append(notes)
 
+        if cv_variant_used is not None:
+            updates.append("cv_variant_used = ?")
+            params.append(cv_variant_used)
+
+        if referral_status is not None:
+            updates.append("referral_status = ?")
+            params.append(referral_status)
+
+        if referral_contact is not None:
+            updates.append("referral_contact = ?")
+            params.append(referral_contact)
+
         if is_noise is not None:
             updates.append("is_noise = ?")
             params.append(1 if is_noise else 0)
@@ -525,6 +566,91 @@ class Database:
             )
         return self.get_job(job_id)
 
+    def get_unenriched_active_job_ids(self, *, limit: int = 20, min_desc_len: int = 250) -> list[int]:
+        """Return IDs of active non-noise, non-demo jobs still missing full descriptions."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id
+                FROM canonical_jobs
+                WHERE is_active = 1
+                  AND is_noise = 0
+                  AND is_stale = 0
+                  AND is_demo = 0
+                  AND triage_status != 'hidden'
+                  AND LENGTH(description_text) < ?
+                ORDER BY fit_score DESC, first_seen_at DESC
+                LIMIT ?
+                """,
+                (min_desc_len, limit),
+            ).fetchall()
+        return [int(r["id"]) for r in rows]
+
+    def update_job_enrichment(
+        self,
+        job_id: int,
+        *,
+        description_text: str,
+        salary_text: str,
+        posted_at: str | None,
+        min_yoe: float | None,
+        max_yoe: float | None,
+        work_mode: str,
+        employment_type: str,
+        content_hash: str,
+        eval_res: dict[str, Any],
+    ) -> CanonicalJobOut | None:
+        """Persist enriched JD details and refreshed matcher evaluation for a job."""
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE canonical_jobs
+                SET description_text = ?,
+                    salary_text = COALESCE(NULLIF(?, ''), salary_text),
+                    posted_at = COALESCE(?, posted_at),
+                    min_yoe = COALESCE(?, min_yoe),
+                    max_yoe = COALESCE(?, max_yoe),
+                    work_mode = COALESCE(NULLIF(?, ''), work_mode),
+                    employment_type = COALESCE(NULLIF(?, ''), employment_type),
+                    content_hash = ?,
+                    primary_track = ?,
+                    tracks_json = ?,
+                    is_stale = ?,
+                    is_noise = ?,
+                    noise_reason = ?,
+                    is_agency = ?,
+                    agency_reason = ?,
+                    fit_score = ?,
+                    score_breakdown_json = ?,
+                    matched_skills_json = ?,
+                    missing_skills_json = ?
+                WHERE id = ?
+                """,
+                (
+                    description_text,
+                    salary_text,
+                    posted_at,
+                    min_yoe,
+                    max_yoe,
+                    work_mode,
+                    employment_type,
+                    content_hash,
+                    eval_res["primary_track"],
+                    json.dumps(eval_res["tracks"]),
+                    1 if eval_res["is_stale"] else 0,
+                    1 if eval_res["is_noise"] else 0,
+                    eval_res["noise_reason"],
+                    1 if eval_res.get("is_agency") else 0,
+                    str(eval_res.get("agency_reason") or ""),
+                    eval_res["fit_score"],
+                    json.dumps(eval_res["score_breakdown"].model_dump()),
+                    json.dumps(eval_res["matched_skills"]),
+                    json.dumps(eval_res["missing_skills"]),
+                    job_id,
+                ),
+            )
+        return self.get_job(job_id)
+
     def mark_all_new_seen(self) -> int:
         """Promote unreviewed NEW jobs to SEEN/unreviewed or leave triage intact."""
         with self.connect() as conn:
@@ -537,14 +663,6 @@ class Database:
                 """
             )
             return int(cur.rowcount)
-
-    def save_llm_summary(self, job_id: int, summary: dict[str, Any]) -> CanonicalJobOut | None:
-        with self.connect() as conn:
-            conn.execute(
-                "UPDATE canonical_jobs SET llm_summary_json = ? WHERE id = ?",
-                (json.dumps(summary), job_id),
-            )
-        return self.get_job(job_id)
 
     def clear_demo_data(self) -> dict[str, int]:
         """Remove all demo-flagged jobs and runs without touching real data."""
@@ -633,6 +751,8 @@ class Database:
             is_stale=bool(row["is_stale"]),
             is_noise=bool(row["is_noise"]),
             noise_reason=str(row["noise_reason"] or ""),
+            is_agency=bool(row["is_agency"]),
+            agency_reason=str(row["agency_reason"] or ""),
             fit_score=int(row["fit_score"] or 0),
             score_breakdown=breakdown,
             matched_skills=_safe_json_loads(row["matched_skills_json"], []),
@@ -644,7 +764,9 @@ class Database:
             application_stage=str(row["application_stage"] or ""),
             applied_at=row["applied_at"],
             notes=str(row["notes"] or ""),
-            llm_summary=_safe_json_loads(row["llm_summary_json"], {}),
+            cv_variant_used=str(row["cv_variant_used"] or ""),
+            referral_status=str(row["referral_status"] or ""),
+            referral_contact=str(row["referral_contact"] or ""),
             is_demo=bool(row["is_demo"]),
             sources=sources,
         )

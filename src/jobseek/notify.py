@@ -1,17 +1,11 @@
-"""Daily diff notifications via macOS native notification or optional Telegram bot."""
+"""Daily diff notifications via macOS native notification."""
 
 from __future__ import annotations
 
-import logging
 import platform
 import subprocess
 
-import httpx
-
-from jobseek.config import AppSettings
 from jobseek.models import CanonicalJobOut
-
-logger = logging.getLogger(__name__)
 
 
 def format_digest_text(new_jobs: list[CanonicalJobOut], updated_count: int = 0) -> str:
@@ -51,25 +45,4 @@ def send_macos_notification(title: str, message: str) -> bool:
         )
         return True
     except (subprocess.SubprocessError, OSError):
-        return False
-
-
-async def send_telegram_digest(settings: AppSettings, text: str) -> bool:
-    """Send digest to Telegram if bot token and chat_id are configured."""
-    if not (settings.telegram_bot_token and settings.telegram_chat_id):
-        return False
-    url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0)) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "chat_id": settings.telegram_chat_id,
-                    "text": text[:3900],
-                    "disable_web_page_preview": True,
-                },
-            )
-            return resp.status_code == 200
-    except httpx.HTTPError as exc:
-        logger.warning("Telegram digest failed: %s", exc)
         return False

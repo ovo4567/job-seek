@@ -50,7 +50,9 @@ _YOE_SINGLE_RE = re.compile(
 
 _FRESH_GRAD_RE = re.compile(
     r"\b(?:fresh grad(?:uate)?s?(?:\s+are)?\s+welcome|entry[- ]level|no experience required|"
-    r"0\s*[-–]\s*[12]\s*years?)\b",
+    r"0\s*[-–]\s*[12]\s*years?|graduate trainee|management trainee|"
+    r"graduate program(?:me)?|graduate scheme|fresh graduate|recent graduate|"
+    r"new graduate|campus hire)\b",
     re.IGNORECASE,
 )
 
@@ -87,6 +89,13 @@ def html_to_clean_text(raw: str) -> str:
         if cleaned:
             lines.append(cleaned)
     return "\n".join(lines)
+
+
+def clean_title_display(title: str) -> str:
+    """Strip inline HTML highlight tags, collapse whitespace, and trim glued 'New' badges."""
+    no_tags = re.sub(r"</?(?:strong|em|b|i|span|mark)\b[^>]*>", "", unescape(title or ""), flags=re.IGNORECASE)
+    cleaned = _WHITESPACE_RE.sub(" ", no_tags).strip()
+    return re.sub(r"(?<=[a-z0-9\)\]])New$", "", cleaned).strip()
 
 
 def normalize_company(company: str) -> str:
@@ -267,7 +276,7 @@ def parse_posted_datetime(
     except ValueError:
         pass
 
-    # Common date formats used on HK boards
+    # Common date formats used on HK boards & enterprise ATS (e.g. EY SuccessFactors UTC)
     for fmt in (
         "%Y-%m-%d",
         "%d %b %Y",
@@ -281,6 +290,12 @@ def parse_posted_datetime(
             return parsed.replace(tzinfo=HK_TZ)
         except ValueError:
             continue
+
+    try:
+        parsed = datetime.strptime(text, "%a %b %d %H:%M:%S UTC %Y")
+        return parsed.replace(tzinfo=UTC)
+    except ValueError:
+        pass
 
     return None
 

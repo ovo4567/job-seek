@@ -83,10 +83,10 @@ class JobsDBConnector(BaseConnector):
 
             if any_success and not blocked_reason and self.profile.search.fetch_details_limit > 0:
                 enriched = 0
-                for post in postings:
+                for post in self.prioritize_for_enrichment(postings):
                     if enriched >= self.profile.search.fetch_details_limit:
                         break
-                    if len(post.description) >= 450 or not self.should_enrich(post):
+                    if len(post.description) >= 450:
                         continue
                     await polite_delay(0.35, 0.7)
                     try:
@@ -128,6 +128,29 @@ class JobsDBConnector(BaseConnector):
             report=report,
             clean_sweep=(any_success and blocked_reason is None),
         )
+
+    async def enrich_single(self, url: str, source_job_id: str) -> dict[str, Any]:
+        """Fetch full JD details for a single JobsDB posting."""
+        target_url = url or f"{JOBSDB_BASE}/job/{source_job_id}"
+        owns_client = self._external_client is None
+        client = self._external_client or self._build_client()
+        try:
+            try:
+                resp = await client.get(target_url)
+            except httpx.HTTPError as exc:
+                return {"status": "error", "message": f"JobsDB request error ({exc.__class__.__name__})"}
+            gate = looks_like_anti_bot_or_gate(resp.status_code, resp.text)
+            if gate:
+                return {"status": gate, "message": f"JobsDB returned {resp.status_code} ({gate})."}
+            if resp.status_code >= 400:
+                return {"status": "error", "message": f"JobsDB returned HTTP {resp.status_code}."}
+            detail = self.parse_detail_html(resp.text)
+            if not detail.get("description") and not detail.get("salary_text"):
+                return {"status": "empty", "message": "No full description found on JobsDB page."}
+            return {"status": "ok", **detail}
+        finally:
+            if owns_client:
+                await client.aclose()
 
     @staticmethod
     def build_search_url(query: str) -> str:

@@ -18,6 +18,7 @@ from jobseek.models import (
 from jobseek.normalize import (
     HK_TZ,
     build_canonical_key,
+    clean_title_display,
     compute_content_hash,
     detect_employment_type,
     detect_work_mode,
@@ -87,6 +88,8 @@ class DefaultPassThroughEvaluator:
             "is_noise": is_noise,
             "noise_reason": noise_reason,
             "is_stale": is_stale,
+            "is_agency": False,
+            "agency_reason": "",
         }
 
 
@@ -119,6 +122,7 @@ class DiffEngine:
         muted = self.db.get_muted_company_set()
 
         with self.db.connect() as conn:
+            self._age_out_prior_day_new_jobs(conn, ts_now=ts_now, is_demo=is_demo)
             for raw in postings:
                 report = reports.setdefault(raw.source, SourceFetchReport(source=raw.source))
                 report.fetched_count += 1
@@ -147,6 +151,37 @@ class DiffEngine:
 
         return reports
 
+    @staticmethod
+    def _age_out_prior_day_new_jobs(
+        conn: sqlite3.Connection,
+        *,
+        ts_now: datetime,
+        is_demo: bool,
+    ) -> int:
+        """Transition un-reseen NEW jobs from earlier HK calendar days to SEEN."""
+        today_hk = ts_now.astimezone(HK_TZ).date()
+        rows = conn.execute(
+            """
+            SELECT id, first_seen_at
+            FROM canonical_jobs
+            WHERE diff_status = 'NEW' AND is_demo = ?
+            """,
+            (1 if is_demo else 0,),
+        ).fetchall()
+        aged_ids: list[int] = []
+        for row in rows:
+            first_dt = parse_posted_datetime(str(row["first_seen_at"]), now=ts_now)
+            if first_dt is not None and first_dt.astimezone(HK_TZ).date() < today_hk:
+                aged_ids.append(int(row["id"]))
+        if not aged_ids:
+            return 0
+        placeholders = ",".join("?" for _ in aged_ids)
+        conn.execute(
+            f"UPDATE canonical_jobs SET diff_status = 'SEEN' WHERE id IN ({placeholders})",
+            aged_ids,
+        )
+        return len(aged_ids)
+
     def reconcile_closed_jobs(
         self,
         *,
@@ -166,7 +201,10 @@ class DiffEngine:
                 """
                 SELECT js.id AS js_id, js.canonical_job_id, js.source_job_id, js.last_seen_at
                 FROM job_sources js
-                WHERE js.source = ? AND js.is_active = 1
+                JOIN canonical_jobs cj ON cj.id = js.canonical_job_id
+                WHERE js.source = ?
+                  AND js.is_active = 1
+                  AND cj.triage_status NOT IN ('saved', 'applied')
                 """,
                 (source,),
             ).fetchall()
@@ -209,7 +247,7 @@ class DiffEngine:
         is_demo: bool,
     ) -> tuple[str, bool, bool]:
         desc_clean = html_to_clean_text(raw.description)
-        title_clean = " ".join(raw.title.split()).strip()
+        title_clean = clean_title_display(raw.title)
         company_clean = " ".join(raw.company.split()).strip() or "Unknown Company"
         location_clean = " ".join((raw.location or "Hong Kong").split()).strip()
         salary_clean = " ".join((raw.salary_text or "").split()).strip()
@@ -319,10 +357,10 @@ class DiffEngine:
                 location, primary_track, tracks_json, salary_text, employment_type,
                 work_mode, min_yoe, max_yoe, posted_at, first_seen_at, last_seen_at,
                 first_run_id, last_run_id, diff_status, diff_run_id,
-                is_active, is_stale, is_noise, noise_reason, fit_score,
+                is_active, is_stale, is_noise, noise_reason, is_agency, agency_reason, fit_score,
                 score_breakdown_json, matched_skills_json, missing_skills_json,
                 description_text, content_hash, is_demo
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 unique_key,
@@ -347,6 +385,8 @@ class DiffEngine:
                 1 if eval_res["is_stale"] else 0,
                 1 if eval_res["is_noise"] else 0,
                 eval_res["noise_reason"],
+                1 if eval_res.get("is_agency") else 0,
+                str(eval_res.get("agency_reason") or ""),
                 eval_res["fit_score"],
                 json.dumps(eval_res["score_breakdown"].model_dump()),
                 json.dumps(eval_res["matched_skills"]),
@@ -443,7 +483,7 @@ class DiffEngine:
                     min_yoe = COALESCE(?, min_yoe), max_yoe = COALESCE(?, max_yoe),
                     posted_at = COALESCE(?, posted_at), last_seen_at = ?, last_run_id = ?,
                     diff_status = 'UPDATED', diff_run_id = ?, is_active = 1,
-                    is_stale = ?, fit_score = ?, score_breakdown_json = ?,
+                    is_stale = ?, is_agency = ?, agency_reason = ?, fit_score = ?, score_breakdown_json = ?,
                     matched_skills_json = ?, missing_skills_json = ?,
                     previous_description_text = description_text,
                     description_text = ?, changed_fields_json = ?, content_hash = ?
@@ -461,6 +501,8 @@ class DiffEngine:
                     run_id,
                     run_id,
                     1 if eval_res["is_stale"] else 0,
+                    1 if eval_res.get("is_agency") else 0,
+                    str(eval_res.get("agency_reason") or ""),
                     eval_res["fit_score"],
                     json.dumps(eval_res["score_breakdown"].model_dump()),
                     json.dumps(eval_res["matched_skills"]),
@@ -502,6 +544,7 @@ class DiffEngine:
                 UPDATE canonical_jobs
                 SET last_seen_at = ?, last_run_id = ?, diff_status = ?,
                     is_active = 1, is_stale = ?,
+                    is_agency = ?, agency_reason = ?,
                     posted_at = COALESCE(?, posted_at)
                 WHERE id = ?
                 """,
@@ -510,6 +553,8 @@ class DiffEngine:
                     run_id,
                     next_diff,
                     1 if eval_res["is_stale"] else 0,
+                    1 if eval_res.get("is_agency") else 0,
+                    str(eval_res.get("agency_reason") or ""),
                     posted_iso,
                     cid,
                 ),
@@ -582,7 +627,7 @@ class DiffEngine:
                 UPDATE canonical_jobs
                 SET last_seen_at = ?, last_run_id = ?, diff_status = 'REPOST', diff_run_id = ?,
                     repost_count = repost_count + 1, previous_seen_at = ?,
-                    is_active = 1, is_stale = ?,
+                    is_active = 1, is_stale = ?, is_agency = ?, agency_reason = ?,
                     posted_at = COALESCE(?, posted_at),
                     salary_text = COALESCE(NULLIF(?, ''), salary_text),
                     work_mode = COALESCE(NULLIF(?, ''), work_mode),
@@ -598,6 +643,8 @@ class DiffEngine:
                     run_id,
                     str(matched["last_seen_at"]),
                     1 if eval_res["is_stale"] else 0,
+                    1 if eval_res.get("is_agency") else 0,
+                    str(eval_res.get("agency_reason") or ""),
                     posted_iso,
                     salary_clean,
                     work_mode,
@@ -620,7 +667,9 @@ class DiffEngine:
                 SET last_seen_at = ?, last_run_id = ?,
                     salary_text = COALESCE(NULLIF(salary_text, ''), ?),
                     description_text = ?,
-                    fit_score = MAX(fit_score, ?)
+                    fit_score = MAX(fit_score, ?),
+                    is_agency = CASE WHEN ? = 1 THEN 1 ELSE is_agency END,
+                    agency_reason = CASE WHEN ? = 1 AND agency_reason = '' THEN ? ELSE agency_reason END
                 WHERE id = ?
                 """,
                 (
@@ -629,6 +678,9 @@ class DiffEngine:
                     salary_clean,
                     better_desc,
                     eval_res["fit_score"],
+                    1 if eval_res.get("is_agency") else 0,
+                    1 if eval_res.get("is_agency") else 0,
+                    str(eval_res.get("agency_reason") or ""),
                     cid,
                 ),
             )

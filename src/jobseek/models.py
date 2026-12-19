@@ -16,6 +16,8 @@ class JobSource(str, Enum):
     LINKEDIN = "linkedin"
     CTGOODJOBS = "ctgoodjobs"
     GOOGLE_JOBS = "google_jobs"
+    ATS_WATCHLIST = "ats_watchlist"
+    BIG4 = "big4"
     EMAIL = "email"
     MANUAL = "manual"
 
@@ -142,6 +144,8 @@ class CanonicalJobOut(BaseModel):
     is_stale: bool = False
     is_noise: bool = False
     noise_reason: str = ""
+    is_agency: bool = False
+    agency_reason: str = ""
     fit_score: int = 0
     score_breakdown: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
     matched_skills: list[str] = Field(default_factory=list)
@@ -153,7 +157,9 @@ class CanonicalJobOut(BaseModel):
     application_stage: str = ""
     applied_at: str | None = None
     notes: str = ""
-    llm_summary: dict[str, Any] = Field(default_factory=dict)
+    cv_variant_used: str = ""
+    referral_status: str = ""
+    referral_contact: str = ""
     is_demo: bool = False
     sources: list[JobSourceLink] = Field(default_factory=list)
 

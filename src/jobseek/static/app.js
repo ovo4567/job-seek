@@ -2,6 +2,7 @@ const state = {
   tab: "new",
   track: "all",
   source: "all",
+  employerType: "all",
   maxAgeDays: "",
   maxYoe: "",
   minScore: "0",
@@ -23,6 +24,8 @@ const SOURCE_LABELS = {
   linkedin: "LinkedIn",
   ctgoodjobs: "CTgoodjobs",
   google_jobs: "Google Jobs",
+  ats_watchlist: "Direct ATS",
+  big4: "Big 4 Official",
   email: "Email",
   manual: "Manual",
 };
@@ -84,12 +87,6 @@ async function loadHealth() {
       ? "IMAP credentials detected in .env — ready to sync."
       : "IMAP not configured yet. Add JOBSEEK_IMAP_HOST / USERNAME / PASSWORD in .env.";
   }
-  const gjBox = $("#google-jobs-status-box");
-  if (gjBox) {
-    gjBox.textContent = state.health.google_jobs_api_configured
-      ? `Google Jobs live Fetch enabled via ${state.health.google_jobs_provider}.`
-      : "Google Jobs live Fetch is optional: add JOBSEEK_SERPAPI_API_KEY (250 free/mo) or JOBSEEK_SEARCHAPI_API_KEY in .env — or capture free via the links below + bookmarklet.";
-  }
 }
 
 async function loadStats() {
@@ -102,6 +99,7 @@ async function loadStats() {
   $("#count-applied").textContent = stats.applied;
   $("#count-all").textContent = stats.all_active;
   $("#count-filtered").textContent = stats.filtered;
+  if ($("#count-closed")) $("#count-closed").textContent = stats.closed || 0;
 
   const demoBtn = $("#btn-demo-action");
   if (stats.has_demo_data) {
@@ -131,6 +129,7 @@ async function loadJobs() {
   });
   if (state.track !== "all") params.set("track", state.track);
   if (state.source !== "all") params.set("source", state.source);
+  if (state.employerType !== "all") params.set("employer_type", state.employerType);
   if (state.maxAgeDays) params.set("max_age_days", state.maxAgeDays);
   if (state.maxYoe) params.set("max_yoe", state.maxYoe);
   if (Number(state.minScore) > 0) params.set("min_score", state.minScore);
@@ -165,6 +164,13 @@ function renderJobList() {
         .map((s) => `<span class="badge badge-source">${esc(formatSourceName(s))}</span>`)
         .join("");
       const demoBadge = job.is_demo ? `<span class="badge badge-DEMO">DEMO</span>` : "";
+      const agencyBadge = job.is_agency
+        ? `<span class="badge badge-AGENCY" title="${esc(job.agency_reason || "Recruitment / staffing agency")}">AGENCY</span>`
+        : "";
+      const snippetBadge =
+        !job.is_demo && (job.description_text || "").length < 250
+          ? `<span class="badge badge-SNIPPET" title="Short snippet only — click Fetch Full JD to enrich">SNIPPET</span>`
+          : "";
       const yoeText =
         job.min_yoe != null
           ? job.max_yoe != null
@@ -187,6 +193,8 @@ function renderJobList() {
             <div class="badges-row">
               <span class="badge badge-${esc(job.diff_status)}">${esc(job.diff_status)}</span>
               ${demoBadge}
+              ${agencyBadge}
+              ${snippetBadge}
               ${sourceBadges}
             </div>
             <span class="score-pill ${scoreClass}">${job.fit_score}%</span>
@@ -236,7 +244,7 @@ async function selectJob(jobId) {
 }
 
 function renderJobDetail(detail) {
-  const { job, snapshots, diff_chunks } = detail;
+  const { job, snapshots, diff_chunks, recommended_cv: recCv = {}, warm_paths: warmPaths = {} } = detail;
   const sourceButtons = job.sources
     .map(
       (s) =>
@@ -268,20 +276,44 @@ function renderJobDetail(detail) {
       </div>`
       : "";
 
-  const llmSummary = job.llm_summary && job.llm_summary.fit_verdict
-    ? `
-      <div class="panel">
-        <h4>AI Fit Summary (${esc(job.llm_summary.fit_verdict)})</h4>
-        <p><strong>CV Angle:</strong> ${esc(job.llm_summary.cv_angle || "")}</p>
-        <ul>${(job.llm_summary.why_it_fits || []).map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
-        ${job.llm_summary.gaps && job.llm_summary.gaps.length ? `<p class="muted"><strong>Gaps:</strong> ${esc(job.llm_summary.gaps.join(", "))}</p>` : ""}
-      </div>`
-    : "";
-
   const restoreBtn =
     job.triage_status === "hidden" || job.is_noise
       ? `<button id="act-restore" class="btn btn-success btn-sm">Restore to Active</button>`
       : "";
+
+  const breakdown = job.score_breakdown || {};
+  const breakdownItems = [
+    ["Skills", breakdown.skill_points || 0],
+    ["Track", breakdown.track_points || 0],
+    ["YOE", breakdown.seniority_points || 0],
+    ["Domain", breakdown.domain_points || 0],
+    ["Fresh", breakdown.freshness_points || 0],
+  ]
+    .map(([label, pts]) => `<span class="chip chip-score">${esc(label)} +${pts}</span>`)
+    .join("");
+  const penaltyChip =
+    (breakdown.penalty_points || 0) > 0
+      ? `<span class="chip chip-penalty">Penalty -${breakdown.penalty_points}</span>`
+      : "";
+  const isSnippetOnly = !job.is_demo && (job.description_text || "").length < 250;
+  const enrichBtnHtml = isSnippetOnly
+    ? `<button id="act-enrich" class="btn btn-secondary btn-sm">Fetch Full JD</button>`
+    : "";
+
+  const recLabel = recCv.label || `${job.primary_track} CV`;
+  const recPath = recCv.active_pdf_path || "config/cv/Alex_Wong_CV.pdf";
+  const recStatusBadge = recCv.exists
+    ? `<span class="badge badge-NEW">Compiled</span>`
+    : `<span class="badge badge-UPDATED">Using Master Fallback</span>`;
+  const warmLinksHtml = (warmPaths.links || [])
+    .map(
+      (lnk) =>
+        `<a class="btn btn-secondary btn-sm" href="${esc(lnk.url)}" target="_blank" rel="noopener noreferrer">${esc(lnk.label)} ↗</a>`
+    )
+    .join("");
+  const draftsObj = warmPaths.drafts || {};
+  const alumniDraft = draftsObj.alumni || "";
+  const directDraft = draftsObj.direct || "";
 
   const snapshotHtml = snapshots
     .map(
@@ -296,6 +328,7 @@ function renderJobDetail(detail) {
         <div class="badges-row">
           <span class="badge badge-${esc(job.diff_status)}">${esc(job.diff_status)}</span>
           ${job.is_demo ? '<span class="badge badge-DEMO">DEMO</span>' : ""}
+          ${job.is_agency ? `<span class="badge badge-AGENCY" title="${esc(job.agency_reason || "Recruitment / staffing agency")}">AGENCY</span>` : ""}
           <span class="chip">${esc(job.primary_track)}</span>
           ${job.work_mode ? `<span class="chip">${esc(job.work_mode)}</span>` : ""}
           ${job.employment_type ? `<span class="chip">${esc(job.employment_type)}</span>` : ""}
@@ -315,7 +348,6 @@ function renderJobDetail(detail) {
           <button id="act-hide" class="btn btn-danger btn-sm">Hide [x]</button>
           ${restoreBtn}
           <button id="act-mute" class="btn btn-ghost btn-sm">Mute ${esc(job.company)}</button>
-          <button id="act-llm" class="btn btn-ghost btn-sm">AI Fit Summary</button>
           ${sourceButtons}
         </div>
       </div>
@@ -334,7 +366,8 @@ function renderJobDetail(detail) {
       <div class="panel">
         <h4>Matched CV Skills</h4>
         <div class="chips">${matchedChips}</div>
-        ${job.score_breakdown && job.score_breakdown.reasons.length ? `<div class="muted" style="margin-top:10px;font-size:12px;">${esc(job.score_breakdown.reasons.join(" · "))}</div>` : ""}
+        <div class="chips score-chips" style="margin-top:10px;">${breakdownItems}${penaltyChip}</div>
+        ${job.score_breakdown && job.score_breakdown.reasons.length ? `<div class="muted" style="margin-top:8px;font-size:12px;">${esc(job.score_breakdown.reasons.join(" · "))}</div>` : ""}
       </div>
       <div class="panel">
         <h4>Stretch / Missing Skills</h4>
@@ -343,7 +376,38 @@ function renderJobDetail(detail) {
     </div>
 
     ${diffPanel}
-    ${llmSummary}
+
+    <div class="panel">
+      <div class="panel-header-row">
+        <h4>Conversion &amp; Warm Path</h4>
+        <button id="act-build-cvs" class="btn btn-secondary btn-sm">Build Track CVs</button>
+      </div>
+      <div class="cv-recommend-row">
+        <span><strong>Recommended CV:</strong> ${esc(recLabel)}</span>
+        ${recStatusBadge}
+        <code class="cv-path-code">${esc(recPath)}</code>
+      </div>
+      ${warmPaths.agency_note ? `<div class="noise-banner" style="margin:8px 0;">${esc(warmPaths.agency_note)}</div>` : ""}
+      <div class="warm-links-row" style="margin-top:10px;">
+        ${warmLinksHtml || '<span class="muted">No warm-path links generated for this company.</span>'}
+      </div>
+      ${
+        alumniDraft || directDraft
+          ? `
+      <div class="draft-box" style="margin-top:12px;">
+        <div class="draft-controls">
+          <span class="field-label" style="margin:0;">Outreach Draft</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn btn-ghost btn-sm draft-tab active" data-draft="alumni">Alumni</button>
+            <button type="button" class="btn btn-ghost btn-sm draft-tab" data-draft="direct">Direct</button>
+            <button type="button" id="act-copy-draft" class="btn btn-secondary btn-sm">Copy Draft</button>
+          </div>
+        </div>
+        <textarea id="warm-draft-text" rows="3" readonly>${esc(alumniDraft || directDraft)}</textarea>
+      </div>`
+          : ""
+      }
+    </div>
 
     <div class="panel">
       <h4>Application Tracker & Notes</h4>
@@ -356,14 +420,32 @@ function renderJobDetail(detail) {
           <option value="offer" ${job.application_stage === "offer" ? "selected" : ""}>Offer</option>
           <option value="rejected" ${job.application_stage === "rejected" ? "selected" : ""}>Rejected</option>
         </select>
-        <button id="act-save-notes" class="btn btn-secondary btn-sm">Save Notes</button>
+        <select id="detail-referral-status" aria-label="Referral status">
+          <option value="" ${job.referral_status === "" ? "selected" : ""}>Referral: Not Checked</option>
+          <option value="researching" ${job.referral_status === "researching" ? "selected" : ""}>Researching Warm Path</option>
+          <option value="messaged" ${job.referral_status === "messaged" ? "selected" : ""}>Messaged Contact</option>
+          <option value="referred" ${job.referral_status === "referred" ? "selected" : ""}>Referred ✓</option>
+          <option value="no_warm_path" ${job.referral_status === "no_warm_path" ? "selected" : ""}>No Warm Path</option>
+        </select>
+        <select id="detail-cv-variant" aria-label="CV variant used">
+          <option value="" ${job.cv_variant_used === "" ? "selected" : ""}>CV Used: Auto / Master</option>
+          <option value="ai_ml" ${job.cv_variant_used === "ai_ml" ? "selected" : ""}>CV: AI / ML</option>
+          <option value="data" ${job.cv_variant_used === "data" ? "selected" : ""}>CV: Data</option>
+          <option value="analyst" ${job.cv_variant_used === "analyst" ? "selected" : ""}>CV: Analyst</option>
+          <option value="consultant" ${job.cv_variant_used === "consultant" ? "selected" : ""}>CV: Consultant</option>
+        </select>
+        <input id="detail-referral-contact" type="text" placeholder="Referral contact name / link" value="${esc(job.referral_contact || "")}" />
+        <button id="act-save-notes" class="btn btn-secondary btn-sm">Save Tracker</button>
       </div>
       <textarea id="detail-notes" rows="3" placeholder="Add tailored CV notes, referral contact, or interview prep...">${esc(job.notes)}</textarea>
     </div>
 
     <div class="panel">
-      <h4>Job Description</h4>
-      <div class="jd-body">${esc(job.description_text || "No full description captured for this card yet — click the source link above to view the complete post.")}</div>
+      <div class="panel-header-row">
+        <h4>Job Description</h4>
+        ${enrichBtnHtml}
+      </div>
+      <div class="jd-body">${esc(job.description_text || "No full description captured for this card yet — click Fetch Full JD or the source link above.")}</div>
     </div>
 
     <div class="panel">
@@ -384,6 +466,26 @@ function renderJobDetail(detail) {
       patchJob(job.id, { triage_status: "unreviewed", is_noise: false })
     );
   }
+  if ($("#act-enrich")) {
+    $("#act-enrich").addEventListener("click", async () => {
+      const btn = $("#act-enrich");
+      btn.disabled = true;
+      btn.textContent = "Fetching…";
+      try {
+        const res = await api(`/api/jobs/${job.id}/enrich`, { method: "POST" });
+        state.selectedDetail = res;
+        renderJobDetail(res);
+        toast(res.message || `Enrich status: ${res.status}`, res.status === "ok" ? "success" : "info");
+        if (res.status === "ok") {
+          await Promise.all([loadStats(), loadJobs()]);
+        }
+      } catch (err) {
+        toast(`Enrich failed: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "Fetch Full JD";
+      }
+    });
+  }
   $("#act-mute").addEventListener("click", async () => {
     await api("/api/companies/mute", {
       method: "POST",
@@ -393,25 +495,14 @@ function renderJobDetail(detail) {
     toast(`Muted all listings from ${job.company}`, "success");
     await refreshAll();
   });
-  $("#act-llm").addEventListener("click", async () => {
-    const btn = $("#act-llm");
-    btn.disabled = true;
-    btn.textContent = "Analyzing…";
-    try {
-      const updated = await api(`/api/jobs/${job.id}/analyze`, { method: "POST" });
-      toast("AI fit summary updated", "success");
-      await selectJob(updated.id);
-    } catch (err) {
-      toast(err.message, "error");
-      btn.disabled = false;
-      btn.textContent = "AI Fit Summary";
-    }
-  });
   $("#act-save-notes").addEventListener("click", () =>
     patchJob(
       job.id,
       {
         application_stage: $("#detail-stage").value,
+        referral_status: $("#detail-referral-status").value,
+        referral_contact: $("#detail-referral-contact").value,
+        cv_variant_used: $("#detail-cv-variant").value,
         notes: $("#detail-notes").value,
       },
       false
@@ -427,6 +518,46 @@ function renderJobDetail(detail) {
       false
     )
   );
+  $("#detail-referral-status").addEventListener("change", () =>
+    patchJob(job.id, { referral_status: $("#detail-referral-status").value }, false)
+  );
+  $("#detail-cv-variant").addEventListener("change", () =>
+    patchJob(job.id, { cv_variant_used: $("#detail-cv-variant").value }, false)
+  );
+  if ($("#act-build-cvs")) {
+    $("#act-build-cvs").addEventListener("click", async () => {
+      const btn = $("#act-build-cvs");
+      btn.disabled = true;
+      btn.textContent = "Building…";
+      try {
+        const res = await api("/api/cv/build", { method: "POST" });
+        toast(`Compiled ${res.compiled_count}/${(res.built || []).length} track CV PDFs`, "success");
+        await selectJob(job.id);
+      } catch (err) {
+        toast(`Build CVs failed: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "Build Track CVs";
+      }
+    });
+  }
+  $$(".draft-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".draft-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const kind = btn.dataset.draft;
+      if ($("#warm-draft-text")) {
+        $("#warm-draft-text").value = draftsObj[kind] || "";
+      }
+    });
+  });
+  if ($("#act-copy-draft")) {
+    $("#act-copy-draft").addEventListener("click", async () => {
+      const text = $("#warm-draft-text") ? $("#warm-draft-text").value : "";
+      if (!text) return;
+      await navigator.clipboard.writeText(text);
+      toast("Copied outreach draft to clipboard", "success");
+    });
+  }
 }
 
 async function patchJob(jobId, payload, reloadList = true) {
@@ -509,6 +640,16 @@ async function openImportModal() {
           .join("")
       : `<span class="muted">Add queries in Settings to generate Google Jobs quick links.</span>`;
   }
+  const big4Row = $("#big4-quick-links");
+  if (big4Row) {
+    const bLinks = res.big4_links || [];
+    big4Row.innerHTML = bLinks
+      .map(
+        (item) =>
+          `<a class="btn btn-secondary btn-sm" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.firm)} (${esc(item.mode)}) ↗</a>`
+      )
+      .join("");
+  }
   openModal("modal-import");
 }
 
@@ -553,6 +694,11 @@ async function openSettingsModal() {
   $("#set-hide-noise").checked = profile.filters.hide_noise_roles;
   $("#set-hide-stale").checked = profile.filters.hide_stale_posts;
   $("#set-queries").value = profile.search.queries.map((q) => `${q.query} | ${q.track}`).join("\n");
+  if ($("#set-ats-watchlist")) {
+    $("#set-ats-watchlist").value = (profile.search.ats_watchlist || [])
+      .map((w) => `${w.name} | ${w.platform} | ${w.slug}`)
+      .join("\n");
+  }
   $("#set-senior-kw").value = profile.filters.senior_title_keywords.join(", ");
   $("#set-noise-kw").value = profile.filters.noise_title_keywords.join(", ");
 
@@ -594,6 +740,23 @@ async function saveSettings() {
       return { query: q, track: tr || "Data" };
     });
 
+  if ($("#set-ats-watchlist")) {
+    profile.search.ats_watchlist = $("#set-ats-watchlist")
+      .value.split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, platform, slug] = line.split("|").map((s) => s.trim());
+        return {
+          name: name || slug || "Company",
+          platform: (platform || "greenhouse").toLowerCase(),
+          slug: slug || "",
+          enabled: Boolean(slug),
+        };
+      })
+      .filter((entry) => entry.slug);
+  }
+
   profile.filters.senior_title_keywords = $("#set-senior-kw")
     .value.split(",")
     .map((s) => s.trim())
@@ -632,6 +795,9 @@ function wireEvents() {
   });
 
   $("#filter-source").addEventListener("change", (e) => { state.source = e.target.value; loadJobs(); });
+  if ($("#filter-employer")) {
+    $("#filter-employer").addEventListener("change", (e) => { state.employerType = e.target.value; loadJobs(); });
+  }
   $("#filter-age").addEventListener("change", (e) => { state.maxAgeDays = e.target.value; loadJobs(); });
   $("#filter-yoe").addEventListener("change", (e) => { state.maxYoe = e.target.value; loadJobs(); });
   $("#filter-score").addEventListener("change", (e) => { state.minScore = e.target.value; loadJobs(); });
@@ -647,11 +813,33 @@ function wireEvents() {
   });
 
   $("#btn-fetch").addEventListener("click", triggerFetch);
+  if ($("#btn-enrich-missing")) {
+    $("#btn-enrich-missing").addEventListener("click", async () => {
+      const btn = $("#btn-enrich-missing");
+      btn.disabled = true;
+      btn.textContent = "Enriching…";
+      try {
+        const res = await api("/api/jobs/enrich-missing", { method: "POST" });
+        toast(
+          `Enriched ${res.enriched}/${res.attempted} jobs (${res.unchanged} unchanged, ${res.blocked} blocked)`,
+          res.enriched > 0 ? "success" : "info"
+        );
+        await refreshAll();
+      } catch (err) {
+        toast(`Enrich failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Enrich Snippets";
+      }
+    });
+  }
   $("#btn-demo-action").addEventListener("click", handleDemoAction);
   $("#btn-open-import").addEventListener("click", openImportModal);
   $("#btn-runs").addEventListener("click", openRunsModal);
   $("#btn-settings").addEventListener("click", openSettingsModal);
   $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#btn-candidate").addEventListener("click", openCandidateModal);
+  $("#btn-save-candidate").addEventListener("click", saveCandidateProfile);
 
   $("#btn-mark-seen").addEventListener("click", async () => {
     const res = await api("/api/jobs/mark-all-seen", { method: "POST" });
@@ -749,6 +937,7 @@ function wireEvents() {
       $$(".modal").forEach((m) => m.classList.add("hidden"));
       return;
     }
+    if (document.querySelector(".modal:not(.hidden)")) return;
     if (e.key === "/") {
       e.preventDefault();
       $("#filter-search").focus();
@@ -773,6 +962,47 @@ function wireEvents() {
       window.open(state.selectedDetail.job.sources[0].url, "_blank", "noopener");
     }
   });
+}
+
+async function openCandidateModal() {
+  openModal("modal-candidate");
+  const data = await api("/api/candidate");
+  $("#candidate-file-path").textContent = `File: ${data.path}`;
+  $("#candidate-editor").value = data.raw_markdown || "";
+  renderCandidateStatusBanner(data.validation);
+}
+
+function renderCandidateStatusBanner(validation) {
+  const banner = $("#candidate-status-banner");
+  const warnings = (validation && validation.warnings) || [];
+  const resumeLabel =
+    validation && validation.resume_exists ? "resume PDF found" : "resume PDF missing";
+  if (validation && validation.ready && !warnings.length) {
+    banner.textContent = `Candidate profile ready (${resumeLabel}).`;
+  } else {
+    banner.innerHTML = `<strong>${validation && validation.ready ? "Ready with warnings" : "Setup needed"}</strong> · ${esc(resumeLabel)}${warnings.length ? `<ul style="margin:6px 0 0;padding-left:18px;">${warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}`;
+  }
+}
+
+async function saveCandidateProfile() {
+  const btn = $("#btn-save-candidate");
+  btn.disabled = true;
+  btn.textContent = "Saving…";
+  try {
+    const res = await api("/api/candidate", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_markdown: $("#candidate-editor").value }),
+    });
+    renderCandidateStatusBanner(res.validation);
+    await loadHealth();
+    toast("Saved candidate.md", "success");
+  } catch (err) {
+    toast(`Save failed: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save candidate.md";
+  }
 }
 
 (async function init() {

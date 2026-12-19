@@ -8,4 +8,6 @@ data/
 *.db
 *.sqlite*
 .env
+config/candidate.md
+config/cv/
 .DS_Store
